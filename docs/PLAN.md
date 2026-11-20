@@ -44,8 +44,9 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 - Views never read the whole signal: the spectrogram computes one FFT (or an average of up to 8) per pixel
   column of the visible range, the time view one min/max pair per column. Rendering runs on a worker thread per
   view that always works on the latest request only.
-- Tools stream through their input in blocks: filters, resamplers and demodulators directly, analyses through a
-  `BlockStream` (optionally with a channel filter for the selected band) feeding accumulators (Welch spectra of
+- Processing tools (edit, filter, resample, demodulation) stream through their input in blocks of 64k samples,
+  whatever its size. Estimation tools work on a selected part of the signal, limited to 16 M samples by default
+  (adjustable per run); they read it through a `BlockStream` (optionally with a channel filter for the selected band) feeding accumulators (Welch spectra of
   the cyclostationary features and of x^M, moments, a random sample of frequency values, symbol statistics per
   segment). Output samples go to a `SignalWriter`.
 - **Playback** moves the visible window (the model's view) at a multiple of real time; steps are rounded to
@@ -67,7 +68,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 
 ## 4. Milestones
 
-Status: **M0-M4 done**, plus whole-input (streaming) analysis and playback.
+Status: **M0-M4 done**, plus playback.
 
 | # | Milestone | Content |
 |---|---|---|
@@ -88,6 +89,6 @@ Status: **M0-M4 done**, plus whole-input (streaming) analysis and playback.
   size (the views read only what they show).
 - Filters with more than 64 taps use FFT overlap-save; Extract Channel decimates in stages, so cutting a narrow
   channel from a wide recording costs a few FFTs per input block.
-- Analysis tools read the whole input block by block: 50 M samples take about 8 s (symbol rate) and 20 s
-  (modulation) on one core.
+- Estimation tools are limited to 16 M samples by default (about 3 s for the symbol rate and 6 s for the
+  modulation on one core); processing tools stream inputs of any size.
 - Playback renders only the new spectrogram columns of each frame.

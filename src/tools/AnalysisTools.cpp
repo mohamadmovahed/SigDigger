@@ -13,23 +13,39 @@ namespace {
 
 constexpr double kBig = 1e12;
 
-/// The input range as a stream; when a band is selected and `useBand` is set, the band is moved to 0 Hz and
-/// filtered (rate about 4x its width). Everything is read block by block, so the whole input is analyzed.
-StreamSpec makeSpec(const ToolInput& in, bool useBand, std::string& note) {
+/// Default size limit of the estimation tools, in millions of samples.
+constexpr std::int64_t kDefaultLimitMega = 16;
+
+/// The input range as a stream, limited to the first `limit` million samples: these tools estimate parameters
+/// from a part of the signal (select the part to analyze), they do not need the whole recording. When a band is
+/// selected and used, it is moved to 0 Hz and filtered (rate about 4x its width). Read block by block.
+StreamSpec makeSpec(const ToolInput& in, const ParamValues& v, std::string& note) {
     StreamSpec spec;
     spec.source = &in.source;
     spec.begin = in.begin;
-    spec.end = in.end;
     spec.sampleRate = in.info.sampleRate;
-    if (useBand && in.hasBand && in.bandWidth() > 0) {
+    const auto limit = static_cast<std::uint64_t>(std::max<std::int64_t>(v.integer("limit", kDefaultLimitMega), 1)) * 1'000'000u;
+    const std::uint64_t len = std::min<std::uint64_t>(in.length(), limit);
+    spec.end = in.begin + len;
+    if (v.flag("band") && in.hasBand && in.bandWidth() > 0) {
         spec.band = true;
         spec.center = in.bandCenter();
         spec.bandwidth = in.bandWidth();
         note += "Analyzed the selected band " + hzText(in.bandLow) + " .. " + hzText(in.bandHigh) + " (moved to 0 Hz).\n";
     }
-    note += "Input: " + std::to_string(in.length()) + " samples (" + formatTime(static_cast<double>(in.length()) / in.info.sampleRate) +
-            "), read block by block.\n";
+    note += "Input: " + std::to_string(len) + " samples (" + formatTime(static_cast<double>(len) / in.info.sampleRate) + ")";
+    if (len < in.length()) {
+        note += ", the first " + std::to_string(limit / 1'000'000u) + " M of the " + std::to_string(in.length()) +
+                " samples given (select the part to analyze, or raise the limit)";
+    }
+    note += ".\n";
     return spec;
+}
+
+ParamDef limitParam() {
+    return ParamDef::integer("limit", "Analyze at most (million samples)", kDefaultLimitMega, 1, 2000,
+                             "Estimates use only this many samples from the start of the input. Select the part of the "
+                             "signal to analyze; a few hundred thousand symbols are plenty.");
 }
 
 ParamDef useBandParam() {
@@ -48,10 +64,10 @@ void registerAnalysisTools(ToolSink& sink) {
     addTool(sink, {"analysis.params", "Signal Parameters", "Analysis",
                    "Measures power, peak-to-average ratio, DC offset, IQ imbalance and, from the spectrum, the "
                    "occupied bandwidth, center frequency and SNR."},
-            {useBandParam(), ParamDef::choice("fft", "FFT size", {"256", "1024", "4096", "16384", "65536"}, 2)},
+            {useBandParam(), limitParam(), ParamDef::choice("fft", "FFT size", {"256", "1024", "4096", "16384", "65536"}, 2)},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
                 std::string note;
-                const StreamSpec spec = makeSpec(in, v.flag("band"), note);
+                const StreamSpec spec = makeSpec(in, v, note);
                 const std::size_t fftSize = std::size_t{256} << (2 * v.integer("fft"));
                 BlockStream stream(spec);
                 const double fs = stream.sampleRate();
@@ -123,11 +139,11 @@ void registerAnalysisTools(ToolSink& sink) {
                    "Finds the symbol rate blindly from spectral lines of the signal's envelope, its sample-to-sample "
                    "changes and its frequency changes (cyclostationary features). Select one signal in time and "
                    "frequency for the best result; more symbols give a sharper estimate."},
-            {useBandParam(), ParamDef::real("min", "Lowest rate (0 = auto)", 0.0, 0.0, kBig, "Bd"),
+            {useBandParam(), limitParam(), ParamDef::real("min", "Lowest rate (0 = auto)", 0.0, 0.0, kBig, "Bd"),
              ParamDef::real("max", "Highest rate (0 = auto)", 0.0, 0.0, kBig, "Bd")},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
                 std::string note;
-                const SymbolRateEstimate e = estimateSymbolRate(makeSpec(in, v.flag("band"), note), v.real("min"), v.real("max"), &control);
+                const SymbolRateEstimate e = estimateSymbolRate(makeSpec(in, v, note), v.real("min"), v.real("max"), &control);
                 if (control.cancelled()) return;
                 out.report = note + e.report;
                 if (e.best() > 0) {
@@ -144,10 +160,10 @@ void registerAnalysisTools(ToolSink& sink) {
                    "lines, symbol rate and, after timing recovery, the constellation (rings, cumulants), and ranks "
                    "the likely modulations (CW, AM, FM, OOK/ASK, 2/4-FSK, MSK, BPSK, QPSK, 8PSK, 16/64QAM, OFDM-like). "
                    "Select one signal in time and frequency."},
-            {useBandParam(), ParamDef::boolean("symbols", "Open the recovered symbols in a new tab", true)},
+            {useBandParam(), limitParam(), ParamDef::boolean("symbols", "Open the recovered symbols in a new tab", true)},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
                 std::string note;
-                const ModulationAnalysis a = classifyModulation(makeSpec(in, v.flag("band"), note), &control);
+                const ModulationAnalysis a = classifyModulation(makeSpec(in, v, note), &control);
                 if (control.cancelled()) return;
                 out.report = note + a.report;
                 out.constellation = a.constellation;
@@ -168,10 +184,10 @@ void registerAnalysisTools(ToolSink& sink) {
                    "Raises the signal to the powers 1, 2, 4 and 8 and looks for spectral lines: x^1 shows a residual "
                    "carrier (AM, ASK), x^2 a BPSK carrier at twice its frequency, x^4 QPSK / QAM, x^8 8PSK. Gives "
                    "the carrier frequency offset for the demodulators."},
-            {useBandParam()},
+            {useBandParam(), limitParam()},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
                 std::string note;
-                const StreamSpec spec = makeSpec(in, v.flag("band"), note);
+                const StreamSpec spec = makeSpec(in, v, note);
                 const std::vector<PowerLine> lines = powerLines(spec, &control);
                 if (control.cancelled()) return;
                 const double base = spec.band ? spec.center : 0.0;

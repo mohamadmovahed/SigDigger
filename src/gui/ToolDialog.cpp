@@ -214,7 +214,9 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selS
                                  scope);
     m_visible->setEnabled(partView);
     m_visible->setToolTip(tr("Only the part of the signal shown in the views (e.g. while playing)"));
-    (selEnd > selStart ? m_selection : whole)->setChecked(true);
+    // Estimation tools work on a part of the signal: without a selection they start on the visible window.
+    const bool estimator = info.category == "Analysis" && info.id != "analysis.bursts";
+    (selEnd > selStart ? m_selection : (estimator && partView ? m_visible : whole))->setChecked(true);
     row->addWidget(whole);
     row->addWidget(m_selection);
     row->addWidget(m_visible);

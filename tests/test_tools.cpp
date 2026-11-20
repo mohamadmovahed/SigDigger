@@ -8,6 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <set>
@@ -270,4 +271,76 @@ TEST_CASE("edit tools: gain, DC, conjugate, real/complex") {
     const Result a2 = run("edit.analytic", r, {1e6, 0, false}, {}, {{"shift", 1}});
     CHECK(a2.info.sampleRate == Approx(500e3));
     CHECK(peakFrequency(a2.samples->readVector(1000, 5000), 500e3) == Approx(-125e3).margin(1000));
+}
+
+namespace {
+/// Wraps a signal and records the largest single read, to check that tools stream block by block.
+class CountingSignal final : public SignalSource {
+public:
+    explicit CountingSignal(std::vector<cf> x) : m_inner(std::move(x)) {}
+    std::uint64_t sampleCount() const override { return m_inner.sampleCount(); }
+    std::string displayName() const override { return "counting"; }
+    std::size_t read(SamplePos pos, cf* dst, std::size_t count) const override {
+        std::size_t prev = m_maxRead.load();
+        while (count > prev && !m_maxRead.compare_exchange_weak(prev, count)) {
+        }
+        m_total += count;
+        return m_inner.read(pos, dst, count);
+    }
+    std::size_t maxRead() const { return m_maxRead; }
+    std::uint64_t total() const { return m_total; }
+
+private:
+    MemorySignal m_inner;
+    mutable std::atomic<std::size_t> m_maxRead{0};
+    mutable std::atomic<std::uint64_t> m_total{0};
+};
+} // namespace
+
+TEST_CASE("processing tools read their input block by block") {
+    auto x = test::linearModulation(makeConstellation(Modulation::QPSK), test::randomSymbols(40000, 4), 10, 0.35, 0.01);
+    test::addNoise(x, 20.0);
+    const std::size_t n = x.size(); // 400000 samples, several blocks
+    CountingSignal src(x);
+    int checked = 0;
+    for (const auto& t : registry().tools) {
+        const ToolInfo info = t->info();
+        if (info.category == "Analysis") continue;
+        ParamValues v;
+        for (const ParamDef& p : t->params()) {
+            if (p.type == ParamDef::Type::Real) v.setReal(p.id, p.defaultReal);
+            else if (p.type == ParamDef::Type::Text || p.type == ParamDef::Type::SaveFile) v.setText(p.id, p.defaultText);
+            else v.set(p.id, p.defaultValue);
+        }
+        ToolInput in{src, {1e6, 0, true}, 0, n, false, 0.0, 0.0, {}};
+        if (!t->validate(v, in).empty()) continue;
+        SignalWriter w;
+        ToolOutput out{w, in.info, {}, {}, {}, 0, {}, {}, {}};
+        JobControl control;
+        t->run(in, v, out, control);
+        ++checked;
+        INFO(info.id);
+        CHECK(src.maxRead() <= std::size_t{1} << 16);
+    }
+    CHECK(src.total() >= n * static_cast<std::uint64_t>(checked)); // every tool read the whole input
+    CHECK(checked >= 20);
+}
+
+TEST_CASE("estimation tools stop at their size limit") {
+    auto x = test::linearModulation(makeConstellation(Modulation::BPSK), test::randomSymbols(150000, 2), 10, 0.35, 0.0);
+    CountingSignal src(x); // 1.5 M samples
+    const ITool& tool = registry().get("analysis.symbolrate");
+    ParamValues v;
+    v.set("band", 0);
+    v.set("limit", 1); // 1 M samples
+    v.setReal("min", 0);
+    v.setReal("max", 0);
+    ToolInput in{src, {1e6, 0, true}, 0, x.size(), false, 0.0, 0.0, {}};
+    SignalWriter w;
+    ToolOutput out{w, in.info, {}, {}, {}, 0, {}, {}, {}};
+    JobControl control;
+    tool.run(in, v, out, control);
+    CHECK(src.total() == 1'000'000u);
+    CHECK(out.report.find("the first 1 M of the 1500000 samples") != std::string::npos);
+    CHECK(out.measurements.at("symbol_rate") == Approx(100e3).epsilon(0.002));
 }

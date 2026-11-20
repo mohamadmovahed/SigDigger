@@ -66,10 +66,11 @@ the selection (band center / width / edges) or from earlier measurements (symbol
 | Demodulation | AM, FM (with de-emphasis), **PSK / QAM** (BPSK, QPSK, 8PSK, 16/32/64QAM, 2/4-ASK, OOK; RRC matched filter, Gardner timing, decision-directed carrier loop, Gray or differential decoding), **FSK** (2 / 4 tones), **ASK / OOK** |
 
 ### Blind analysis
-All analysis tools read their input (the whole signal, the selection or the visible window, and optionally only
-the selected band) block by block, so they work on recordings of any length: spectra and spectral-line features
-are averaged over the whole input, and the modulation estimate recovers and measures the symbols of the whole
-input (on one core: about 8 s for the symbol rate and 20 s for the modulation of 50 M samples).
+Processing tools (edit, filter, resample, demodulation) stream through their input block by block (64k
+samples per read, output to a memory-mapped temporary file when large), so they handle recordings of any size.
+The estimation tools (signal parameters, symbol rate, modulation, carrier) work on a part of the signal: select
+it (without a selection they start on the visible window); they use at most the first 16 M samples of their
+input by default (*Analyze at most*, adjustable), which is far more than an estimate needs.
 
 - **Symbol rate**: spectral lines of features that are cyclostationary at the symbol rate - the squared
   envelope (PSK / QAM with pulse shaping), the squared sample difference (unshaped PSK), the squared change of the
