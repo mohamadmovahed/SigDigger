@@ -23,8 +23,6 @@ std::string hzText(double hz);
 std::string rateText(double sps);
 std::string baudText(double bd);
 
-/// Default maximum number of samples analysis tools load (2^24 = 16.7 M samples, 128 MB).
-inline constexpr std::size_t kAnalysisMaxSamples = std::size_t{1} << 24;
 
 void registerEditTools(ToolSink& sink);
 void registerAnalysisTools(ToolSink& sink);

@@ -152,3 +152,60 @@ TEST_CASE("burst detection") {
     CHECK(static_cast<double>(b[1].start) == Approx(300000).margin(100));
     CHECK(b[0].snrDb > 30);
 }
+
+TEST_CASE("streaming analysis in small blocks with a band") {
+    const double fs = 1e6;
+    // QPSK at 125 kBd on +250 kHz plus a strong tone at -300 kHz outside the band.
+    auto x = test::linearModulation(makeConstellation(Modulation::QPSK), test::randomSymbols(30000, 4), 8, 0.35, 0.25);
+    const auto t = test::tone(x.size(), -0.3, 3.0);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] += t[i];
+    test::addNoise(x, 25.0);
+    MemorySignal src(x);
+    StreamSpec spec;
+    spec.source = &src;
+    spec.begin = 0;
+    spec.end = x.size();
+    spec.sampleRate = fs;
+    spec.band = true;
+    spec.center = 250e3;
+    spec.bandwidth = 200e3;
+    spec.blockSize = 1000; // many small blocks: state must carry over between them
+
+    BlockStream stream(spec);
+    CHECK(stream.sampleRate() == Approx(800e3).epsilon(1e-6));
+    std::uint64_t n = 0;
+    std::vector<cf> block;
+    while (stream.next(block)) n += block.size();
+    CHECK(static_cast<double>(n) == Approx(static_cast<double>(stream.expectedLength())).margin(4));
+
+    const SymbolRateEstimate r = estimateSymbolRate(spec);
+    REQUIRE(!r.candidates.empty());
+    CHECK(r.best() == Approx(125e3).epsilon(0.002));
+
+    const auto lines = powerLines(spec);
+    REQUIRE(lines.size() == 4);
+    CHECK(lines[2].order == 4);
+    CHECK(lines[2].scoreDb > 15.0);
+    CHECK(std::abs(lines[2].carrier) < 500.0); // the band is at 0 Hz after the shift
+
+    JobControl control;
+    const ModulationAnalysis a = classifyModulation(spec, &control);
+    INFO(a.report);
+    REQUIRE(!a.guesses.empty());
+    CHECK(a.guesses.front().name == "QPSK");
+    CHECK(a.spectrum.centerFrequency == Approx(0.0).margin(5e3)); // relative to the band center
+    CHECK(control.fraction() == Approx(1.0).margin(0.01));
+}
+
+TEST_CASE("Welch accumulators match the one-shot PSD") {
+    const auto x = test::tone(50000, 0.1, 1.0);
+    ComplexWelch w(1024, WindowType::BlackmanHarris);
+    for (std::size_t i = 0; i < x.size(); i += 333) w.push(x.data() + i, std::min<std::size_t>(333, x.size() - i));
+    const Psd p = w.result();
+    PsdOptions o;
+    o.fftSize = 1024;
+    const Psd q = computePsd(x, o);
+    const auto k = static_cast<std::size_t>(std::max_element(p.averageDb.begin(), p.averageDb.end()) - p.averageDb.begin());
+    CHECK(p.binFrequency(k, 1.0) == Approx(0.1).margin(1.0 / 1024));
+    CHECK(p.averageDb[k] == Approx(q.averageDb[k]).margin(0.2));
+}

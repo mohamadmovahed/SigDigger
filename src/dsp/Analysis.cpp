@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <numeric>
+#include <random>
 
 namespace sd {
 
@@ -60,33 +62,6 @@ double parabolic(float a, float b, float c) {
     const double d = static_cast<double>(a) - 2.0 * b + c;
     if (std::abs(d) < 1e-12) return 0.0;
     return std::clamp(0.5 * (static_cast<double>(a) - c) / d, -0.5, 0.5);
-}
-
-/// Averaged power spectrum (dB, bins 0..nfft/2) of a real feature with its mean removed.
-std::vector<float> featureSpectrum(const std::vector<float>& f, std::size_t nfft) {
-    double mean = 0.0;
-    for (float v : f) mean += v;
-    mean /= std::max<std::size_t>(f.size(), 1);
-    const Fft fft(nfft);
-    const std::vector<float> w = makeWindow(WindowType::Hann, nfft, true);
-    std::vector<double> acc(nfft / 2 + 1, 0.0);
-    std::vector<cf> buf(nfft);
-    std::size_t segments = 0;
-    const std::size_t hop = nfft / 2;
-    for (std::size_t start = 0; start == 0 || start + nfft <= f.size(); start += hop) {
-        for (std::size_t i = 0; i < nfft; ++i) {
-            const std::size_t k = start + i;
-            const float v = k < f.size() ? static_cast<float>(f[k] - mean) : 0.0f;
-            buf[i] = cf(v * w[i], 0.0f);
-        }
-        fft.forward(buf.data(), buf.data());
-        for (std::size_t i = 0; i <= nfft / 2; ++i) acc[i] += std::norm(buf[i]);
-        ++segments;
-        if (f.size() <= nfft) break;
-    }
-    std::vector<float> db(acc.size());
-    for (std::size_t i = 0; i < acc.size(); ++i) db[i] = toDb(static_cast<float>(acc[i] / static_cast<double>(segments)));
-    return db;
 }
 
 std::size_t featureFftSize(std::size_t len) {
@@ -319,73 +294,222 @@ std::vector<SpectralLine> findSpectralLines(const std::vector<float>& db, double
 
 // ---- symbol rate --------------------------------------------------------------------------------------
 
-SymbolRateEstimate estimateSymbolRate(const std::vector<cf>& x, double fs, double minRate, double maxRate,
-                                      JobControl* control) {
+// ---- streams and accumulators ---------------------------------------------------------------------------
+
+BlockStream::BlockStream(const StreamSpec& spec) : m_spec(spec), m_rate(spec.sampleRate), m_pos(spec.begin) {
+    m_spec.end = std::min<SamplePos>(m_spec.end, spec.source ? spec.source->sampleCount() : 0);
+    if (spec.band && spec.bandwidth > 0) {
+        const double rate = std::min(spec.sampleRate, std::max(spec.oversample, 1.0) * spec.bandwidth);
+        m_extractor = std::make_unique<ChannelExtractor>(spec.sampleRate, spec.center, spec.bandwidth, rate);
+        m_rate = m_extractor->outputRate();
+    }
+}
+
+BlockStream::~BlockStream() = default;
+
+std::uint64_t BlockStream::expectedLength() const {
+    return static_cast<std::uint64_t>(static_cast<double>(m_spec.inputLength()) * m_rate / m_spec.sampleRate);
+}
+
+bool BlockStream::next(std::vector<cf>& block) {
+    block.clear();
+    while (block.empty()) {
+        if (m_pos >= m_spec.end) {
+            if (m_extractor && !m_flushed) {
+                m_flushed = true;
+                m_extractor->flush(block);
+                return !block.empty();
+            }
+            return false;
+        }
+        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(m_spec.blockSize, m_spec.end - m_pos));
+        m_in.resize(n);
+        const std::size_t got = m_spec.source->read(m_pos, m_in.data(), n);
+        m_in.resize(got);
+        if (got == 0) {
+            m_pos = m_spec.end;
+            continue;
+        }
+        m_pos += got;
+        m_consumed += got;
+        if (m_extractor) m_extractor->process(m_in.data(), m_in.size(), block);
+        else block.swap(m_in);
+    }
+    return true;
+}
+
+RealWelch::RealWelch(std::size_t nfft)
+    : m_nfft(nfft), m_fft(std::make_unique<Fft>(nfft)), m_window(makeWindow(WindowType::Hann, nfft, true)), m_acc(nfft / 2 + 1, 0.0) {
+    m_pending.reserve(nfft);
+}
+
+RealWelch::~RealWelch() = default;
+
+void RealWelch::segment(const float* x, std::size_t n, std::vector<double>& acc) const {
+    double mean = 0.0;
+    for (std::size_t i = 0; i < n; ++i) mean += x[i];
+    mean /= static_cast<double>(std::max<std::size_t>(n, 1));
+    std::vector<cf> buf(m_nfft, cf(0, 0));
+    for (std::size_t i = 0; i < n; ++i) buf[i] = cf(static_cast<float>(x[i] - mean) * m_window[i], 0.0f);
+    m_fft->forward(buf.data(), buf.data());
+    for (std::size_t i = 0; i < acc.size(); ++i) acc[i] += std::norm(buf[i]);
+}
+
+void RealWelch::push(const float* x, std::size_t n) {
+    const std::size_t hop = m_nfft / 2;
+    for (std::size_t i = 0; i < n;) {
+        const std::size_t take = std::min(n - i, m_nfft - m_pending.size());
+        m_pending.insert(m_pending.end(), x + i, x + i + take);
+        i += take;
+        if (m_pending.size() == m_nfft) {
+            segment(m_pending.data(), m_nfft, m_acc);
+            ++m_segments;
+            m_pending.erase(m_pending.begin(), m_pending.begin() + static_cast<std::ptrdiff_t>(hop));
+        }
+    }
+}
+
+std::vector<float> RealWelch::spectrumDb() const {
+    std::vector<double> acc = m_acc;
+    std::size_t segments = m_segments;
+    if (segments == 0 && !m_pending.empty()) {
+        segment(m_pending.data(), m_pending.size(), acc);
+        segments = 1;
+    }
+    std::vector<float> db(acc.size());
+    for (std::size_t i = 0; i < acc.size(); ++i) db[i] = toDb(static_cast<float>(acc[i] / static_cast<double>(std::max<std::size_t>(segments, 1))));
+    return db;
+}
+
+ComplexWelch::ComplexWelch(std::size_t nfft, WindowType window)
+    : m_nfft(nfft), m_frame(std::make_unique<SpectrumFrame>(nfft, window)), m_acc(nfft, 0.0f), m_max(nfft, 0.0f),
+      m_enbw(windowEnbw(makeWindow(window, nfft, true))) {
+    m_pending.reserve(nfft);
+}
+
+ComplexWelch::~ComplexWelch() = default;
+
+void ComplexWelch::push(const cf* x, std::size_t n) {
+    const std::size_t hop = m_nfft / 2;
+    std::vector<float> one(m_nfft);
+    for (std::size_t i = 0; i < n;) {
+        const std::size_t take = std::min(n - i, m_nfft - m_pending.size());
+        m_pending.insert(m_pending.end(), x + i, x + i + take);
+        i += take;
+        if (m_pending.size() == m_nfft) {
+            std::fill(one.begin(), one.end(), 0.0f);
+            m_frame->accumulatePower(m_pending.data(), m_nfft, one.data());
+            for (std::size_t k = 0; k < m_nfft; ++k) {
+                m_acc[k] += one[k];
+                m_max[k] = std::max(m_max[k], one[k]);
+            }
+            ++m_segments;
+            m_pending.erase(m_pending.begin(), m_pending.begin() + static_cast<std::ptrdiff_t>(hop));
+        }
+    }
+}
+
+Psd ComplexWelch::result() const {
+    Psd p;
+    std::vector<float> acc = m_acc;
+    std::vector<float> mx = m_max;
+    std::size_t segments = m_segments;
+    if (segments == 0 && !m_pending.empty()) {
+        m_frame->accumulatePower(m_pending.data(), m_pending.size(), acc.data());
+        mx = acc;
+        segments = 1;
+    }
+    p.averages = segments;
+    p.enbwBins = m_enbw;
+    p.averageDb.resize(m_nfft);
+    p.maxDb.resize(m_nfft);
+    p.minDb.assign(m_nfft, -200.0f);
+    for (std::size_t k = 0; k < m_nfft; ++k) {
+        p.averageDb[k] = toDb(acc[k] / static_cast<float>(std::max<std::size_t>(segments, 1)));
+        p.maxDb[k] = toDb(mx[k]);
+    }
+    return p;
+}
+
+// ---- symbol rate --------------------------------------------------------------------------------------
+
+namespace {
+const char* const kFeatureNames[5] = {"|x|^2", "|x[n]-x[n-1]|^2", "FM^2", "|x|", "(dFM/dt)^2"};
+}
+
+SymbolRateAccumulator::SymbolRateAccumulator(double fs, std::uint64_t expectedLength) : m_fs(fs) {
+    const std::size_t nfft = featureFftSize(static_cast<std::size_t>(std::min<std::uint64_t>(expectedLength, 1u << 30)));
+    for (int i = 0; i < 5; ++i) m_features.push_back(std::make_unique<RealWelch>(nfft));
+}
+
+SymbolRateAccumulator::~SymbolRateAccumulator() = default;
+
+void SymbolRateAccumulator::push(const cf* x, std::size_t n) {
+    if (n == 0) return;
+    for (auto& t : m_tmp) t.resize(n);
+    if (m_count == 0) m_prev = x[0];
+    // The FM^2 feature needs the mean frequency: estimated from the first block, then tracked slowly.
+    double blockFm = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const cf v = x[i];
+        const cf p = i ? x[i - 1] : m_prev;
+        const float fm = (v * std::conj(p)).imag();
+        blockFm += fm;
+        m_tmp[0][i] = std::norm(v);
+        m_tmp[3][i] = std::abs(v);
+        m_tmp[1][i] = std::norm(v - p);
+        // FSK transitions: squared difference of the lightly smoothed frequency.
+        const float sm = (fm + m_fm1 + m_fm2) / 3.0f;
+        const float d = sm - m_sm2;
+        m_tmp[4][i] = d * d;
+        m_sm2 = m_sm1;
+        m_sm1 = sm;
+        m_fm2 = m_fm1;
+        m_fm1 = fm;
+        m_tmp[2][i] = fm; // squared after the mean is known
+    }
+    blockFm /= static_cast<double>(n);
+    if (!m_fmMeanSet) {
+        m_fmMean = blockFm;
+        m_fmMeanSet = true;
+    } else {
+        m_fmMean += 0.05 * (blockFm - m_fmMean);
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const double dd = m_tmp[2][i] - m_fmMean;
+        m_tmp[2][i] = static_cast<float>(dd * dd);
+    }
+    if (m_count < 4) {
+        // The first samples of the (dFM/dt)^2 feature have no history.
+        for (std::size_t i = 0; i < std::min<std::size_t>(n, 4 - static_cast<std::size_t>(m_count)); ++i) m_tmp[4][i] = 0.0f;
+    }
+    m_prev = x[n - 1];
+    for (int f = 0; f < 5; ++f) m_features[static_cast<std::size_t>(f)]->push(m_tmp[f].data(), n);
+    m_count += n;
+}
+
+SymbolRateEstimate SymbolRateAccumulator::finish(double minRate, double maxRate) const {
     SymbolRateEstimate est;
-    if (x.size() < 256) {
+    if (m_count < 256) {
         est.report = "Too few samples for a symbol rate estimate (need at least 256).\n";
         return est;
     }
-    const std::size_t nfft = featureFftSize(x.size());
+    const double fs = m_fs;
+    const std::size_t nfft = m_features.front()->fftSize();
     const double df = fs / static_cast<double>(nfft);
     if (maxRate <= 0) maxRate = fs * 0.5;
     maxRate = std::min(maxRate, fs * 0.5 - 2 * df);
     if (minRate <= 0) minRate = 8 * df;
-
-    double power = 0.0;
-    for (cf v : x) power += std::norm(v);
-    power /= static_cast<double>(x.size());
-    const float inv = static_cast<float>(1.0 / std::max(power, 1e-30));
-
-    struct Feature {
-        const char* name;
-        std::vector<float> values;
-    };
-    std::vector<Feature> features(5);
-    features[0].name = "|x|^2";
-    features[1].name = "|x[n]-x[n-1]|^2";
-    features[2].name = "FM^2";
-    features[3].name = "|x|";
-    features[4].name = "(dFM/dt)^2";
-    for (auto& f : features) f.values.resize(x.size());
-    std::vector<float> fm(x.size(), 0.0f);
-    for (std::size_t i = 0; i < x.size(); ++i) {
-        const cf v = x[i] * std::sqrt(inv);
-        features[0].values[i] = std::norm(v);
-        features[3].values[i] = std::abs(v);
-        const cf p = i ? x[i - 1] * std::sqrt(inv) : v;
-        features[1].values[i] = std::norm(v - p);
-        fm[i] = (v * std::conj(p)).imag();
-    }
-    double fmMean = 0.0;
-    for (float v : fm) fmMean += v;
-    fmMean /= static_cast<double>(fm.size());
-    for (std::size_t i = 0; i < fm.size(); ++i) {
-        const double d = fm[i] - fmMean;
-        features[2].values[i] = static_cast<float>(d * d);
-    }
-    // Frequency changes (FSK symbol transitions): squared difference of the lightly smoothed frequency.
-    features[4].values.assign(x.size(), 0.0f);
-    {
-        std::vector<float> sm(fm.size(), 0.0f);
-        for (std::size_t i = 2; i < fm.size(); ++i) sm[i] = (fm[i] + fm[i - 1] + fm[i - 2]) / 3.0f;
-        for (std::size_t i = 4; i < sm.size(); ++i) {
-            const float d = sm[i] - sm[i - 2];
-            features[4].values[i] = d * d;
-        }
-    }
-
     std::vector<RateCandidate> all;
-    for (auto& f : features) {
-        if (control && control->cancelled()) return est;
-        const std::vector<float> spec = featureSpectrum(f.values, nfft);
+    for (int f = 0; f < 5; ++f) {
+        const std::vector<float> spec = m_features[static_cast<std::size_t>(f)]->spectrumDb();
         for (const SpectralLine& l : findSpectralLines(spec, df, minRate, maxRate, 6, 6.0)) {
-            all.push_back({l.frequency, l.scoreDb, f.name});
+            all.push_back({l.frequency, l.scoreDb, kFeatureNames[f]});
         }
     }
     if (all.empty()) {
         est.report = "No spectral line found: the signal shows no clear symbol rate (analog modulation, noise, or "
-                     "too few symbols; select a longer piece or only the signal's band).\n";
+                     "too few symbols; select only the signal's band).\n";
         return est;
     }
     // Merge candidates from different features that agree.
@@ -421,84 +545,142 @@ SymbolRateEstimate estimateSymbolRate(const std::vector<cf>& x, double fs, doubl
         if (std::abs(c.rate - best.rate) > 1e-9) ordered.push_back(c);
     }
     est.candidates = ordered;
-    std::string r = "Symbol rate candidates (spectral lines of signal features):\n";
+    std::string r = "Symbol rate candidates (spectral lines of signal features, " +
+                    fmti("%lld samples", static_cast<long long>(m_count)) + "):\n";
     for (std::size_t i = 0; i < ordered.size() && i < 8; ++i) {
         const RateCandidate& c = ordered[i];
         r += (i == 0 ? "  * " : "    ") + baud(c.rate) + "  (" + fmt("%.1f dB", c.scoreDb) + ", " + c.feature + ")";
         r += fmt("  = %.3f samples/symbol\n", fs / c.rate);
     }
-    r += "Resolution: " + hz(df) + " (longer selections give finer resolution).\n";
+    r += "Resolution: " + hz(df) + " (FFT of " + fmti("%lld", static_cast<long long>(nfft)) + " points, averaged over the whole input).\n";
     est.report = r;
     return est;
 }
 
+SymbolRateEstimate estimateSymbolRate(const std::vector<cf>& x, double fs, double minRate, double maxRate, JobControl* control) {
+    if (control && control->cancelled()) return {};
+    SymbolRateAccumulator acc(fs, x.size());
+    acc.push(x.data(), x.size());
+    return acc.finish(minRate, maxRate);
+}
+
+SymbolRateEstimate estimateSymbolRate(const StreamSpec& spec, double minRate, double maxRate, JobControl* control) {
+    BlockStream stream(spec);
+    if (maxRate <= 0 && spec.band && spec.bandwidth > 0) maxRate = spec.bandwidth * 1.05; // Rs <= bandwidth
+    SymbolRateAccumulator acc(stream.sampleRate(), stream.expectedLength());
+    if (control) control->setTotal(spec.inputLength());
+    std::vector<cf> block;
+    while (stream.next(block)) {
+        if (control && control->cancelled()) return {};
+        acc.push(block.data(), block.size());
+        if (control) control->setDone(stream.consumed());
+    }
+    return acc.finish(minRate, maxRate);
+}
+
 // ---- M-th power lines ---------------------------------------------------------------------------------
 
-std::vector<PowerLine> powerLines(const std::vector<cf>& x, double fs, const std::vector<int>& orders) {
-    std::vector<PowerLine> out;
-    if (x.size() < 64) return out;
-    double power = 0.0;
-    for (cf v : x) power += std::norm(v);
-    power /= static_cast<double>(x.size());
-    const float scale = static_cast<float>(1.0 / std::sqrt(std::max(power, 1e-30)));
-    PsdOptions o;
-    o.fftSize = std::min<std::size_t>(Fft::nextPowerOfTwo(x.size()), 1 << 16);
-    o.window = WindowType::Hann;
-    o.overlap = 0.5;
-    for (int m : orders) {
-        std::vector<cf> y(x.size());
-        for (std::size_t i = 0; i < x.size(); ++i) {
-            cf v = x[i] * scale;
+namespace {
+PowerLine scoreLine(const Psd& psd, double fs, int m) {
+    const std::size_t n = psd.size();
+    const auto& db = psd.averageDb;
+    PowerLine l;
+    l.order = m;
+    if (n < 8) return l;
+    // A line is a narrow peak above its neighbourhood: score = bin - median of the bins around it.
+    auto localScore = [&](std::size_t k) {
+        std::vector<float> win;
+        const std::size_t W = 48;
+        for (std::size_t j = k > W ? k - W : 0; j <= std::min(n - 1, k + W); ++j) {
+            if (j + 3 >= k && j <= k + 3) continue;
+            win.push_back(db[j]);
+        }
+        if (win.empty()) return 0.0f;
+        std::nth_element(win.begin(), win.begin() + static_cast<std::ptrdiff_t>(win.size() / 2), win.end());
+        return db[k] - win[win.size() / 2];
+    };
+    std::vector<std::size_t> peaks;
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        if (db[i] >= db[i - 1] && db[i] > db[i + 1]) peaks.push_back(i);
+    }
+    std::sort(peaks.begin(), peaks.end(), [&](std::size_t a, std::size_t b) { return db[a] > db[b]; });
+    if (peaks.size() > 64) peaks.resize(64);
+    std::vector<std::pair<float, std::size_t>> scored;
+    for (std::size_t k : peaks) scored.emplace_back(localScore(k), k);
+    std::sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    const double df = fs / static_cast<double>(n);
+    if (!scored.empty()) {
+        const std::size_t k = scored[0].second;
+        const double off = parabolic(db[k - 1], db[k], db[k + 1]);
+        l.lineFrequency = (static_cast<double>(k) + off - static_cast<double>(n / 2)) * df;
+        l.carrier = l.lineFrequency / m;
+        l.scoreDb = scored[0].first;
+        for (std::size_t j = 1; j < scored.size(); ++j) {
+            const std::size_t k2 = scored[j].second;
+            if ((k2 > k ? k2 - k : k - k2) <= 4) continue;
+            l.secondLine = (static_cast<double>(k2) + parabolic(db[k2 - 1], db[k2], db[k2 + 1]) - static_cast<double>(n / 2)) * df;
+            l.secondScoreDb = scored[j].first;
+            break;
+        }
+    }
+    return l;
+}
+} // namespace
+
+PowerLineAccumulator::PowerLineAccumulator(double fs, std::uint64_t expectedLength, std::vector<int> orders)
+    : m_fs(fs), m_orders(std::move(orders)) {
+    const std::size_t nfft = std::clamp<std::size_t>(
+        Fft::nextPowerOfTwo(static_cast<std::size_t>(std::min<std::uint64_t>(expectedLength, 1u << 30))), 64, std::size_t{1} << 16);
+    for (std::size_t i = 0; i < m_orders.size(); ++i) m_welch.push_back(std::make_unique<ComplexWelch>(nfft, WindowType::Hann));
+}
+
+PowerLineAccumulator::~PowerLineAccumulator() = default;
+
+void PowerLineAccumulator::push(const cf* x, std::size_t n) {
+    if (n == 0) return;
+    if (m_scale == 0.0f) {
+        // Normalize to unit power (from the first block) so x^8 neither overflows nor underflows.
+        double p = 0.0;
+        for (std::size_t i = 0; i < n; ++i) p += std::norm(x[i]);
+        m_scale = static_cast<float>(1.0 / std::sqrt(std::max(p / static_cast<double>(n), 1e-30)));
+    }
+    m_tmp.resize(n);
+    for (std::size_t o = 0; o < m_orders.size(); ++o) {
+        const int m = m_orders[o];
+        for (std::size_t i = 0; i < n; ++i) {
+            const cf v = x[i] * m_scale;
             cf p(1, 0);
             for (int k = 0; k < m; ++k) p *= v;
-            y[i] = p;
+            m_tmp[i] = p;
         }
-        const Psd psd = computePsd(y, o);
-        const std::size_t n = psd.size();
-        const auto& db = psd.averageDb;
-        // A line is a narrow peak above its neighbourhood: score = bin - median of the bins around it.
-        auto localScore = [&](std::size_t k) {
-            std::vector<float> win;
-            const std::size_t W = 48;
-            for (std::size_t j = k > W ? k - W : 0; j <= std::min(n - 1, k + W); ++j) {
-                if (j + 3 >= k && j <= k + 3) continue;
-                win.push_back(db[j]);
-            }
-            if (win.empty()) return 0.0f;
-            std::nth_element(win.begin(), win.begin() + static_cast<std::ptrdiff_t>(win.size() / 2), win.end());
-            return db[k] - win[win.size() / 2];
-        };
-        // Candidates: the strongest local maxima, scored locally.
-        std::vector<std::size_t> peaks;
-        for (std::size_t i = 1; i + 1 < n; ++i) {
-            if (db[i] >= db[i - 1] && db[i] > db[i + 1]) peaks.push_back(i);
-        }
-        std::sort(peaks.begin(), peaks.end(), [&](std::size_t a, std::size_t b) { return db[a] > db[b]; });
-        if (peaks.size() > 64) peaks.resize(64);
-        std::vector<std::pair<float, std::size_t>> scored;
-        for (std::size_t k : peaks) scored.emplace_back(localScore(k), k);
-        std::sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-        PowerLine l;
-        l.order = m;
-        const double df = fs / static_cast<double>(n);
-        if (!scored.empty()) {
-            const std::size_t k = scored[0].second;
-            const double off = parabolic(db[k - 1], db[k], db[k + 1]);
-            l.lineFrequency = (static_cast<double>(k) + off - static_cast<double>(n / 2)) * df;
-            l.carrier = l.lineFrequency / m;
-            l.scoreDb = scored[0].first;
-            // Second line (MSK: x^2 has two lines one symbol rate apart).
-            for (std::size_t j = 1; j < scored.size(); ++j) {
-                const std::size_t k2 = scored[j].second;
-                if ((k2 > k ? k2 - k : k - k2) <= 4) continue;
-                l.secondLine = (static_cast<double>(k2) + parabolic(db[k2 - 1], db[k2], db[k2 + 1]) - static_cast<double>(n / 2)) * df;
-                l.secondScoreDb = scored[j].first;
-                break;
-            }
-        }
-        out.push_back(l);
+        m_welch[o]->push(m_tmp.data(), n);
     }
+}
+
+std::vector<PowerLine> PowerLineAccumulator::finish() const {
+    std::vector<PowerLine> out;
+    for (std::size_t o = 0; o < m_orders.size(); ++o) out.push_back(scoreLine(m_welch[o]->result(), m_fs, m_orders[o]));
     return out;
+}
+
+std::vector<PowerLine> powerLines(const std::vector<cf>& x, double fs, const std::vector<int>& orders) {
+    if (x.size() < 64) return {};
+    PowerLineAccumulator acc(fs, x.size(), orders);
+    acc.push(x.data(), x.size());
+    return acc.finish();
+}
+
+std::vector<PowerLine> powerLines(const StreamSpec& spec, JobControl* control) {
+    BlockStream stream(spec);
+    PowerLineAccumulator acc(stream.sampleRate(), stream.expectedLength());
+    if (control) control->setTotal(spec.inputLength());
+    std::vector<cf> block;
+    while (stream.next(block)) {
+        if (control && control->cancelled()) return {};
+        acc.push(block.data(), block.size());
+        if (control) control->setDone(stream.consumed());
+    }
+    return acc.finish();
 }
 
 // ---- conditioning -----------------------------------------------------------------------------------
@@ -526,193 +708,354 @@ double conditionSignal(std::vector<cf>& x, double fs, double center, double band
     return fs / static_cast<double>(D);
 }
 
+Psd slicePsd(const Psd& psd, double fs, double center, double width, double& sliceRate) {
+    const std::size_t n = psd.size();
+    const double binHz = fs / static_cast<double>(n);
+    const long c = std::lround(center / binHz) + static_cast<long>(n / 2);
+    const long half = std::max(4L, std::lround(width / 2.0 / binHz));
+    Psd out;
+    out.enbwBins = psd.enbwBins;
+    out.averages = psd.averages;
+    for (long i = c - half; i < c + half; ++i) {
+        const long k = std::clamp(i, 0L, static_cast<long>(n) - 1);
+        out.averageDb.push_back(psd.averageDb[static_cast<std::size_t>(k)]);
+        out.maxDb.push_back(psd.maxDb[static_cast<std::size_t>(k)]);
+        out.minDb.push_back(psd.minDb.empty() ? psd.averageDb[static_cast<std::size_t>(k)] : psd.minDb[static_cast<std::size_t>(k)]);
+    }
+    sliceRate = static_cast<double>(2 * half) * binHz;
+    return out;
+}
+
 // ---- classification -----------------------------------------------------------------------------------
+
+namespace {
+
+/// Constellation statistics, accumulated per segment of symbols (the carrier is removed per segment, so slow
+/// drifts over a long recording do not matter).
+struct SymbolStats {
+    int bestM = 0; ///< order of the M-th power line used for carrier removal (0 = per segment)
+    std::uint64_t count = 0;
+    double sumA = 0.0, sumA2 = 0.0;
+    std::vector<double> ampHist = std::vector<double>(48, 0.0);
+    std::vector<double> phaseHist = std::vector<double>(72, 0.0);
+    cd m20{0, 0}, m40{0, 0};
+    double m21 = 0.0, m42 = 0.0;
+    std::deque<cf> recent;
+
+    void segment(std::vector<cf> s) {
+        if (s.size() < 64) return;
+        int m = bestM;
+        if (m > 0) {
+            // Frequency offset from the M-th power line of this segment, then the phase.
+            const std::size_t nfft = Fft::nextPowerOfTwo(s.size());
+            std::vector<cf> z(nfft, cf(0, 0));
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                cf p(1, 0);
+                for (int k = 0; k < m; ++k) p *= s[i];
+                z[i] = p;
+            }
+            Fft(nfft).forward(z.data(), z.data());
+            std::size_t kb = 0;
+            for (std::size_t k = 1; k < nfft; ++k) {
+                if (std::norm(z[k]) > std::norm(z[kb])) kb = k;
+            }
+            const auto db = [&](std::size_t k) { return toDb(std::norm(z[k % nfft])); };
+            double f = (static_cast<double>(kb) + parabolic(db(kb + nfft - 1), db(kb), db(kb + 1))) / static_cast<double>(nfft);
+            if (f > 0.5) f -= 1.0;
+            Nco nco(-f / m);
+            nco.mix(s.data(), s.size());
+            cd acc(0, 0);
+            for (cf v : s) {
+                cd p(1, 0);
+                for (int k = 0; k < m; ++k) p *= cd(v);
+                acc += p;
+            }
+            const double ph = std::arg(acc) / m + (m == 4 ? kPi / 4 : 0.0);
+            const cf rot(static_cast<float>(std::cos(-ph)), static_cast<float>(std::sin(-ph)));
+            for (cf& v : s) v *= rot;
+            if (m == 4) {
+                // Square constellations: x^4 removal leaves them at 45 deg; rotate them back to the axes.
+                const cf r45(static_cast<float>(std::cos(kPi / 4)), static_cast<float>(std::sin(kPi / 4)));
+                for (cf& v : s) v *= r45;
+            }
+        }
+        double segMean = 0.0;
+        for (cf v : s) segMean += std::abs(v);
+        segMean /= static_cast<double>(s.size());
+        for (cf v : s) {
+            const double a = std::abs(v);
+            sumA += a;
+            sumA2 += a * a;
+            const double t = a / (2.0 * segMean);
+            if (t < 1.0) ampHist[static_cast<std::size_t>(t * 48)] += 1;
+            if (a >= 0.5 * segMean) {
+                const double u = (std::arg(v) + kPi) / kTwoPi;
+                phaseHist[std::min<std::size_t>(71, static_cast<std::size_t>(u * 72))] += 1;
+            }
+            const cd x(v);
+            const cd x2 = x * x;
+            m20 += x2;
+            m40 += x2 * x2;
+            const double p2 = std::norm(x);
+            m21 += p2;
+            m42 += p2 * p2;
+            recent.push_back(v);
+            if (recent.size() > 4000) recent.pop_front();
+        }
+        count += s.size();
+    }
+};
+
+} // namespace
 
 ModulationAnalysis classifyModulation(const std::vector<cf>& input, double fs, double centerHint, double bandwidthHint,
                                       JobControl* control) {
+    MemorySignal src(input);
+    StreamSpec spec;
+    spec.source = &src;
+    spec.begin = 0;
+    spec.end = input.size();
+    spec.sampleRate = fs;
+    if (bandwidthHint > 0) {
+        spec.band = true;
+        spec.center = centerHint;
+        spec.bandwidth = bandwidthHint;
+    }
+    return classifyModulation(spec, control);
+}
+
+ModulationAnalysis classifyModulation(const StreamSpec& spec, JobControl* control) {
     ModulationAnalysis a;
-    if (input.size() < 1024) {
+    const double fs = spec.sampleRate;
+    const std::uint64_t len = spec.inputLength();
+    if (len < 1024 || !spec.source) {
         a.report = "Select at least 1024 samples of the signal.\n";
         return a;
     }
-    // 1. Spectrum
+    if (control) control->setTotal(2 * len);
+    // 1. Spectrum (evenly spread FFTs over the whole input), measured within the band if one is given.
     PsdOptions po;
-    po.fftSize = std::clamp<std::size_t>(Fft::nextPowerOfTwo(input.size() / 16), 256, 8192);
-    const Psd psd = computePsd(input, po);
-    a.spectrum = analyzeSpectrum(psd, fs);
-    double center = a.spectrum.centerFrequency;
-    double bw = std::max(a.spectrum.occupiedBandwidth, 4.0 * fs / static_cast<double>(psd.size()));
-    if (bandwidthHint > 0) {
-        center = centerHint;
-        bw = bandwidthHint;
+    po.fftSize = std::clamp<std::size_t>(Fft::nextPowerOfTwo(static_cast<std::size_t>(std::min<std::uint64_t>(len / 16, 1u << 20))), 256, 8192);
+    po.maxAverages = 8192;
+    const Psd full = computePsd(*spec.source, spec.begin, spec.end, po);
+    double base = 0.0;
+    double specRate = fs;
+    Psd psd = full;
+    if (spec.band && spec.bandwidth > 0) {
+        psd = slicePsd(full, fs, spec.center, spec.bandwidth, specRate);
+        base = spec.center;
     }
-    const double binHz = fs / static_cast<double>(psd.size());
+    a.spectrum = analyzeSpectrum(psd, specRate);
+    const double binHz = fs / static_cast<double>(full.size());
+    double center = base + a.spectrum.centerFrequency;
+    double bw = std::max(a.spectrum.occupiedBandwidth, 4.0 * binHz);
     const bool narrow = a.spectrum.signalFound && a.spectrum.bandwidth10dB <= 8.0 * binHz;
-
-    // 2. Conditioning: baseband, filtered, ~4x oversampled.
-    std::vector<cf> y = input;
-    const double fs2 = conditionSignal(y, fs, center, bw * 1.1, 4.0);
-    a.conditionedRate = fs2;
     if (control && control->cancelled()) return a;
-    double power = 0.0;
-    for (cf v : y) power += std::norm(v);
-    power /= static_cast<double>(y.size());
-    const float gain = static_cast<float>(1.0 / std::sqrt(std::max(power, 1e-30)));
-    for (cf& v : y) v *= gain;
 
-    // 3. Envelope
-    double ma = 0.0, ma2 = 0.0;
-    for (cf v : y) {
-        const double m = std::abs(v);
-        ma += m;
-        ma2 += m * m;
-    }
-    ma /= static_cast<double>(y.size());
-    ma2 /= static_cast<double>(y.size());
-    a.envelopeCv = std::sqrt(std::max(0.0, ma2 - ma * ma)) / std::max(ma, 1e-12);
-
-    // 4. Lines and symbol rate
-    a.lines = powerLines(y, fs2);
-    auto lineDb = [&](int order) {
-        for (const PowerLine& l : a.lines) {
-            if (l.order == order) return l.scoreDb;
+    // 2. Pass over the conditioned signal (at 0 Hz, filtered, ~4x the bandwidth): envelope, lines, symbol rate.
+    StreamSpec cond = spec;
+    cond.band = true;
+    cond.center = center;
+    cond.bandwidth = std::min(bw * 1.1, fs);
+    cond.oversample = 4.0;
+    double fs2 = fs;
+    double gain = 0.0;
+    {
+        BlockStream stream(cond);
+        fs2 = stream.sampleRate();
+        SymbolRateAccumulator rate(fs2, stream.expectedLength());
+        PowerLineAccumulator lines(fs2, stream.expectedLength());
+        double ma = 0.0, ma2 = 0.0;
+        std::uint64_t n = 0;
+        std::vector<cf> block;
+        while (stream.next(block)) {
+            if (control && control->cancelled()) return a;
+            if (gain == 0.0) {
+                double p = 0.0;
+                for (cf v : block) p += std::norm(v);
+                gain = 1.0 / std::sqrt(std::max(p / static_cast<double>(block.size()), 1e-30));
+            }
+            for (cf& v : block) {
+                v *= static_cast<float>(gain);
+                const double m = std::abs(v);
+                ma += m;
+                ma2 += m * m;
+            }
+            n += block.size();
+            rate.push(block.data(), block.size());
+            lines.push(block.data(), block.size());
+            if (control) control->setDone(stream.consumed());
         }
-        return 0.0;
-    };
-    a.rate = estimateSymbolRate(y, fs2, 0.0, 0.0, control);
+        if (n == 0) return a;
+        ma /= static_cast<double>(n);
+        ma2 /= static_cast<double>(n);
+        a.envelopeCv = std::sqrt(std::max(0.0, ma2 - ma * ma)) / std::max(ma, 1e-12);
+        a.lines = lines.finish();
+        // A symbol rate cannot exceed the occupied bandwidth (this also ignores the channel filter's edges).
+        a.rate = rate.finish(0.0, bw * 1.05);
+    }
+    a.conditionedRate = fs2;
     const double rs = a.rate.best();
     const bool rateFound = rs > 0 && a.rate.candidates.front().scoreDb >= 10.0;
 
-    // 5. Instantaneous frequency (smoothed over half a symbol when the rate is known)
+    // 3. Second pass: instantaneous frequency levels (a random sample of up to 1M values) and, with a symbol rate,
+    //    the symbols (matched filter, timing recovery, carrier removal per segment).
     double freqConcentration = 0.0;
     {
-        std::vector<float> f;
-        f.reserve(y.size());
-        cf prev = y.front();
-        instantaneousFrequency(y.data(), y.size(), fs2, prev, f);
         const std::size_t L = rateFound ? std::max<std::size_t>(1, static_cast<std::size_t>(fs2 / rs / 2.0)) : 1;
-        std::vector<float> fsm;
-        fsm.reserve(f.size());
-        double acc = 0.0;
-        for (std::size_t i = 0; i < f.size(); ++i) {
-            acc += f[i];
-            if (i >= L) acc -= f[i - L];
-            if (i + 1 >= L && std::abs(y[i]) > 0.4) fsm.push_back(static_cast<float>(acc / static_cast<double>(L)));
+        std::vector<float> reservoir;
+        constexpr std::size_t kReservoir = 1 << 20;
+        std::mt19937_64 rng(12345);
+        std::uint64_t seen = 0;
+        double fm = 0.0, fm2 = 0.0;
+        std::vector<float> ring(L, 0.0f);
+        std::size_t ringPos = 0;
+        double ringSum = 0.0;
+        std::uint64_t idx = 0;
+        cf prev(0, 0);
+        bool havePrev = false;
+
+        const bool symbols = rateFound && fs2 / rs >= 1.5;
+        double sps = symbols ? fs2 / rs : 1.0;
+        std::unique_ptr<Resampler> adapt;
+        if (symbols && sps < 3.0) {
+            std::uint64_t up = 0, down = 0;
+            rationalApproximation(4.0 / sps, 64, up, down);
+            adapt = std::make_unique<Resampler>(up, down);
+            sps *= static_cast<double>(up) / static_cast<double>(down);
         }
-        if (fsm.size() > 100) {
-            double m = 0.0, m2 = 0.0;
-            for (float v : fsm) {
-                m += v;
-                m2 += static_cast<double>(v) * v;
+        std::unique_ptr<FirFilter> mf;
+        std::unique_ptr<SymbolSync> sync;
+        Agc agc(1.0, 1e-3);
+        if (symbols) {
+            mf = std::make_unique<FirFilter>(designRrc(0.35, sps, 8));
+            sync = std::make_unique<SymbolSync>(sps, 0.01);
+        }
+        SymbolStats stats;
+        // Carrier removal uses the strongest M-th power line of the conditioned signal (lower orders preferred).
+        {
+            double bestScore = 10.0;
+            for (const PowerLine& l : a.lines) {
+                if (l.order == 1) continue;
+                const double s = l.scoreDb - (l.order == 2 ? 0.0 : l.order == 4 ? 1.0 : 2.0);
+                if (s > bestScore) {
+                    bestScore = s;
+                    stats.bestM = l.order;
+                }
             }
-            m /= static_cast<double>(fsm.size());
-            m2 /= static_cast<double>(fsm.size());
-            a.freqDeviation = std::sqrt(std::max(0.0, m2 - m * m));
-            const double lo = percentile(fsm, 0.005);
-            const double hi = percentile(fsm, 0.995);
+        }
+        std::vector<cf> pendingSyms, tmp, filtered, syms;
+        std::uint64_t skipSyms = 100; // timing loop settling
+        constexpr std::size_t kSegment = 8192;
+
+        BlockStream stream(cond);
+        std::vector<cf> block;
+        auto handleSymbols = [&](std::vector<cf>& s) {
+            for (cf v : s) {
+                if (skipSyms > 0) {
+                    --skipSyms;
+                    continue;
+                }
+                pendingSyms.push_back(v);
+                if (pendingSyms.size() == kSegment) {
+                    stats.segment(pendingSyms);
+                    pendingSyms.clear();
+                }
+            }
+        };
+        while (stream.next(block)) {
+            if (control && control->cancelled()) return a;
+            for (cf& v : block) v *= static_cast<float>(gain);
+            // Frequency, smoothed over half a symbol, where the signal is present.
+            for (cf v : block) {
+                if (!havePrev) {
+                    prev = v;
+                    havePrev = true;
+                }
+                const auto f = static_cast<float>(std::arg(v * std::conj(prev)) * fs2 / kTwoPi);
+                prev = v;
+                ringSum += f - ring[ringPos];
+                ring[ringPos] = f;
+                ringPos = (ringPos + 1) % L;
+                ++idx;
+                if (idx < L || std::abs(v) <= 0.4f) continue;
+                const auto value = static_cast<float>(ringSum / static_cast<double>(L));
+                fm += value;
+                fm2 += static_cast<double>(value) * value;
+                ++seen;
+                if (reservoir.size() < kReservoir) {
+                    reservoir.push_back(value);
+                } else {
+                    const std::uint64_t j = rng() % seen;
+                    if (j < kReservoir) reservoir[static_cast<std::size_t>(j)] = value;
+                }
+            }
+            if (symbols) {
+                if (adapt) {
+                    tmp.clear();
+                    adapt->process(block.data(), block.size(), tmp);
+                    block.swap(tmp);
+                }
+                filtered.clear();
+                mf->process(block.data(), block.size(), filtered);
+                agc.process(filtered.data(), filtered.size());
+                syms.clear();
+                sync->process(filtered.data(), filtered.size(), syms);
+                handleSymbols(syms);
+            }
+            if (control) control->setDone(len + stream.consumed());
+        }
+        if (pendingSyms.size() >= 300 || (stats.count == 0 && pendingSyms.size() >= 64)) stats.segment(pendingSyms);
+
+        if (seen > 100) {
+            const double m = fm / static_cast<double>(seen);
+            a.freqDeviation = std::sqrt(std::max(0.0, fm2 / static_cast<double>(seen) - m * m));
+            const double lo = percentile(reservoir, 0.005);
+            const double hi = percentile(reservoir, 0.995);
             if (hi > lo) {
                 std::vector<double> hist(80, 0.0);
-                for (float v : fsm) {
+                for (float v : reservoir) {
                     const double t = (v - lo) / (hi - lo);
                     if (t < 0 || t > 1) continue;
                     hist[std::min<std::size_t>(79, static_cast<std::size_t>(t * 80))] += 1;
                 }
                 a.freqModes = countModes(hist, false);
                 if (a.freqModes >= 2 && a.freqModes <= 8) {
-                    for (double c : kMeans1d(fsm, a.freqModes)) a.freqLevels.push_back(c);
+                    for (double c : kMeans1d(reservoir, a.freqModes)) a.freqLevels.push_back(c);
                     // Fraction of time spent near a level: high for FSK, low for analog FM with a sine.
                     const double sep = (a.freqLevels.back() - a.freqLevels.front()) / (a.freqModes - 1);
                     std::size_t near = 0;
-                    for (float v : fsm) {
+                    for (float v : reservoir) {
                         double d = 1e300;
                         for (double c : a.freqLevels) d = std::min(d, std::abs(v - c));
                         near += d < 0.15 * sep;
                     }
-                    freqConcentration = static_cast<double>(near) / static_cast<double>(fsm.size());
+                    freqConcentration = static_cast<double>(near) / static_cast<double>(reservoir.size());
                 }
             }
+        }
+        if (stats.count > 0) {
+            const double n = static_cast<double>(stats.count);
+            const double sa = stats.sumA / n;
+            a.symbols = stats.count;
+            a.symbolCv = std::sqrt(std::max(0.0, stats.sumA2 / n - sa * sa)) / std::max(sa, 1e-12);
+            a.amplitudeLevels = countModes(stats.ampHist, false);
+            a.phaseClusters = countModes(stats.phaseHist, true);
+            const cd m20 = stats.m20 / n, m40 = stats.m40 / n;
+            const double m21 = stats.m21 / n, m42 = stats.m42 / n;
+            const double p2 = m21 * m21;
+            a.cumulants.c40 = p2 > 0 ? std::abs(m40 - 3.0 * m20 * m20) / p2 : 0.0;
+            a.cumulants.c42 = p2 > 0 ? (m42 - std::norm(m20) - 2.0 * m21 * m21) / p2 : 0.0;
+            a.constellation.assign(stats.recent.begin(), stats.recent.end());
         }
     }
     if (control && control->cancelled()) return a;
-
-    // 6. Symbols: matched filter, timing recovery, carrier removal
-    if (rateFound && fs2 / rs >= 1.5) {
-        std::vector<cf> z = y;
-        double sps = fs2 / rs;
-        if (sps < 3.0) {
-            std::uint64_t up = 0, down = 0;
-            rationalApproximation(4.0 / sps, 64, up, down);
-            z = resampleVector(z, up, down);
-            sps *= static_cast<double>(up) / static_cast<double>(down);
+    auto lineDb = [&](int order) {
+        for (const PowerLine& l : a.lines) {
+            if (l.order == order) return l.scoreDb;
         }
-        z = filterVector(z, designRrc(0.35, sps, 8));
-        Agc agc(1.0, 1e-3);
-        agc.process(z.data(), z.size());
-        SymbolSync sync(sps, 0.01);
-        std::vector<cf> sym;
-        sync.process(z.data(), z.size(), sym);
-        if (sym.size() > 300) {
-            sym.erase(sym.begin(), sym.begin() + 100);
-            // Carrier: strongest M-th power line on the symbols.
-            int bestM = 0;
-            double bestScore = 10.0;
-            double bestLine = 0.0;
-            for (const PowerLine& l : powerLines(sym, 1.0, {2, 4, 8})) {
-                // Prefer lower orders unless a higher one is clearly stronger.
-                const double s = l.scoreDb - (l.order == 2 ? 0.0 : l.order == 4 ? 1.0 : 2.0);
-                if (s > bestScore) {
-                    bestScore = s;
-                    bestM = l.order;
-                    bestLine = l.lineFrequency;
-                }
-            }
-            if (bestM > 0) {
-                Nco nco(-bestLine / bestM);
-                nco.mix(sym.data(), sym.size());
-                cd acc(0, 0);
-                for (cf v : sym) {
-                    cd p(1, 0);
-                    for (int k = 0; k < bestM; ++k) p *= cd(v);
-                    acc += p;
-                }
-                const double ph = std::arg(acc) / bestM;
-                const cf rot(static_cast<float>(std::cos(-ph)), static_cast<float>(std::sin(-ph)));
-                for (cf& v : sym) v *= rot;
-                // Square constellations sit at 45 deg after x^4 removal: rotate QAM back to the axes.
-                if (bestM == 4) {
-                    const cf r45(static_cast<float>(std::cos(kPi / 4)), static_cast<float>(std::sin(kPi / 4)));
-                    for (cf& v : sym) v *= r45;
-                }
-            }
-            a.symbols = sym.size();
-            double sa = 0.0, sa2 = 0.0;
-            std::vector<float> amps(sym.size());
-            for (std::size_t i = 0; i < sym.size(); ++i) {
-                amps[i] = std::abs(sym[i]);
-                sa += amps[i];
-                sa2 += static_cast<double>(amps[i]) * amps[i];
-            }
-            sa /= static_cast<double>(sym.size());
-            sa2 /= static_cast<double>(sym.size());
-            a.symbolCv = std::sqrt(std::max(0.0, sa2 - sa * sa)) / std::max(sa, 1e-12);
-            std::vector<double> ah(48, 0.0);
-            for (float v : amps) {
-                const double t = v / (2.0 * sa);
-                if (t < 1.0) ah[static_cast<std::size_t>(t * 48)] += 1;
-            }
-            a.amplitudeLevels = countModes(ah, false);
-            std::vector<double> ph(72, 0.0);
-            for (std::size_t i = 0; i < sym.size(); ++i) {
-                if (amps[i] < 0.5 * sa) continue;
-                const double t = (std::arg(sym[i]) + kPi) / kTwoPi;
-                ph[std::min<std::size_t>(71, static_cast<std::size_t>(t * 72))] += 1;
-            }
-            a.phaseClusters = countModes(ph, true);
-            a.cumulants = cumulants(sym);
-            const std::size_t keep = std::min<std::size_t>(sym.size(), 4000);
-            a.constellation.assign(sym.end() - static_cast<std::ptrdiff_t>(keep), sym.end());
-        }
-    }
+        return 0.0;
+    };
 
     // 7. Scoring
     const double constEnv = ramp(0.30 - a.envelopeCv, 0.0, 0.15);   // 1 when cv <= 0.15, 0 when >= 0.30
@@ -818,10 +1161,11 @@ ModulationAnalysis classifyModulation(const std::vector<cf>& input, double fs, d
     // 8. Report
     std::string r;
     r += "Spectrum\n";
-    r += "  Center " + hz(a.spectrum.centerFrequency) + ", occupied bandwidth (99 %) " + hz(a.spectrum.occupiedBandwidth) +
+    r += "  Center " + hz(base + a.spectrum.centerFrequency) + ", occupied bandwidth (99 %) " + hz(a.spectrum.occupiedBandwidth) +
          ", -3 dB " + hz(a.spectrum.bandwidth3dB) + "\n";
     r += fmt("  SNR in band %.1f dB", a.spectrum.snrDb) + fmt(", noise floor %.1f dBFS/bin\n", a.spectrum.noiseFloorDb);
-    r += "  Analyzed at " + hz(center) + " +- " + hz(bw / 2) + ", resampled to " + fmt("%.6g S/s\n", fs2);
+    r += "  Analyzed at " + hz(center) + " +- " + hz(bw / 2) + ", resampled to " + fmt("%.6g S/s", fs2) +
+         fmti(", %lld input samples\n", static_cast<long long>(len));
     r += "Features\n";
     r += fmt("  Envelope variation (std/mean of |x|): %.3f", a.envelopeCv) +
          (a.envelopeCv < 0.15 ? "  (constant envelope)\n" : a.envelopeCv > 0.45 ? "  (strongly varying)\n" : "\n");

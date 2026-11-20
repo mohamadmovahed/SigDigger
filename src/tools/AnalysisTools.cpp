@@ -13,29 +13,23 @@ namespace {
 
 constexpr double kBig = 1e12;
 
-/// Reads the input; when a band is selected and `useBand` is set, shifts it to 0 Hz and filters it
-/// (rate about 4x the bandwidth). Returns the sample rate of the result and fills `note`.
-double prepare(const ToolInput& in, bool useBand, std::vector<cf>& x, std::string& note, JobControl& control) {
-    bool truncated = false;
-    x = readInput(in, kAnalysisMaxSamples, &truncated);
-    if (truncated) {
-        note += "Note: only the first " + std::to_string(x.size()) + " samples were analyzed.\n";
-    }
-    double fs = in.info.sampleRate;
+/// The input range as a stream; when a band is selected and `useBand` is set, the band is moved to 0 Hz and
+/// filtered (rate about 4x its width). Everything is read block by block, so the whole input is analyzed.
+StreamSpec makeSpec(const ToolInput& in, bool useBand, std::string& note) {
+    StreamSpec spec;
+    spec.source = &in.source;
+    spec.begin = in.begin;
+    spec.end = in.end;
+    spec.sampleRate = in.info.sampleRate;
     if (useBand && in.hasBand && in.bandWidth() > 0) {
-        const double rate = std::min(fs, 4.0 * in.bandWidth());
-        ChannelExtractor ex(fs, in.bandCenter(), in.bandWidth(), rate);
-        std::vector<cf> y;
-        y.reserve(static_cast<std::size_t>(static_cast<double>(x.size()) * rate / fs) + 64);
-        ex.process(x.data(), x.size(), y);
-        ex.flush(y);
-        x.swap(y);
-        note += "Analyzed the selected band " + hzText(in.bandLow) + " .. " + hzText(in.bandHigh) + " (moved to 0 Hz, " +
-                rateText(ex.outputRate()) + ").\n";
-        fs = ex.outputRate();
+        spec.band = true;
+        spec.center = in.bandCenter();
+        spec.bandwidth = in.bandWidth();
+        note += "Analyzed the selected band " + hzText(in.bandLow) + " .. " + hzText(in.bandHigh) + " (moved to 0 Hz).\n";
     }
-    (void)control;
-    return fs;
+    note += "Input: " + std::to_string(in.length()) + " samples (" + formatTime(static_cast<double>(in.length()) / in.info.sampleRate) +
+            "), read block by block.\n";
+    return spec;
 }
 
 ParamDef useBandParam() {
@@ -56,34 +50,44 @@ void registerAnalysisTools(ToolSink& sink) {
                    "occupied bandwidth, center frequency and SNR."},
             {useBandParam(), ParamDef::choice("fft", "FFT size", {"256", "1024", "4096", "16384", "65536"}, 2)},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
-                std::vector<cf> x;
                 std::string note;
-                const double fs = prepare(in, v.flag("band"), x, note, control);
-                if (x.empty()) return;
+                const StreamSpec spec = makeSpec(in, v.flag("band"), note);
+                const std::size_t fftSize = std::size_t{256} << (2 * v.integer("fft"));
+                BlockStream stream(spec);
+                const double fs = stream.sampleRate();
+                ComplexWelch welch(fftSize, WindowType::BlackmanHarris);
                 double p = 0.0, peak = 0.0, ii = 0.0, qq = 0.0, iq = 0.0;
                 cd mean(0, 0);
-                for (cf s : x) {
-                    const double a = std::norm(s);
-                    p += a;
-                    peak = std::max(peak, a);
-                    mean += cd(s);
+                std::uint64_t count = 0;
+                control.setTotal(spec.inputLength());
+                std::vector<cf> block;
+                while (stream.next(block)) {
+                    if (control.cancelled()) return;
+                    for (cf s : block) {
+                        const double a = std::norm(s);
+                        p += a;
+                        peak = std::max(peak, a);
+                        mean += cd(s);
+                        ii += static_cast<double>(s.real()) * s.real();
+                        qq += static_cast<double>(s.imag()) * s.imag();
+                        iq += static_cast<double>(s.real()) * s.imag();
+                    }
+                    count += block.size();
+                    welch.push(block.data(), block.size());
+                    control.setDone(stream.consumed());
                 }
-                const double n = static_cast<double>(x.size());
+                if (count == 0) return;
+                const double n = static_cast<double>(count);
                 p /= n;
                 mean /= n;
-                for (cf s : x) {
-                    const double i = s.real() - mean.real(), q = s.imag() - mean.imag();
-                    ii += i * i;
-                    qq += q * q;
-                    iq += i * q;
-                }
-                const std::size_t fftSize = std::size_t{256} << (2 * v.integer("fft"));
-                PsdOptions o;
-                o.fftSize = fftSize;
-                const Psd psd = computePsd(x, o);
+                // Covariance of I and Q around their means.
+                ii = ii / n - mean.real() * mean.real();
+                qq = qq / n - mean.imag() * mean.imag();
+                iq = iq / n - mean.real() * mean.imag();
+                const Psd psd = welch.result();
+
                 const SpectrumStats st = analyzeSpectrum(psd, fs);
                 std::string r = note;
-                r += "Samples: " + std::to_string(x.size()) + " (" + formatTime(n / in.info.sampleRate) + ")\n";
                 r += "Mean power: " + fmtNum("%.2f dBFS", 10 * std::log10(std::max(p, 1e-30))) +
                      ", peak " + fmtNum("%.2f dBFS", 10 * std::log10(std::max(peak, 1e-30))) +
                      ", PAPR " + fmtNum("%.2f dB\n", 10 * std::log10(std::max(peak, 1e-30) / std::max(p, 1e-30)));
@@ -122,10 +126,9 @@ void registerAnalysisTools(ToolSink& sink) {
             {useBandParam(), ParamDef::real("min", "Lowest rate (0 = auto)", 0.0, 0.0, kBig, "Bd"),
              ParamDef::real("max", "Highest rate (0 = auto)", 0.0, 0.0, kBig, "Bd")},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
-                std::vector<cf> x;
                 std::string note;
-                const double fs = prepare(in, v.flag("band"), x, note, control);
-                const SymbolRateEstimate e = estimateSymbolRate(x, fs, v.real("min"), v.real("max"), &control);
+                const SymbolRateEstimate e = estimateSymbolRate(makeSpec(in, v.flag("band"), note), v.real("min"), v.real("max"), &control);
+                if (control.cancelled()) return;
                 out.report = note + e.report;
                 if (e.best() > 0) {
                     out.measurements["symbol_rate"] = e.best();
@@ -143,10 +146,9 @@ void registerAnalysisTools(ToolSink& sink) {
                    "Select one signal in time and frequency."},
             {useBandParam(), ParamDef::boolean("symbols", "Open the recovered symbols in a new tab", true)},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
-                std::vector<cf> x;
                 std::string note;
-                const double fs = prepare(in, v.flag("band"), x, note, control);
-                const ModulationAnalysis a = classifyModulation(x, fs, 0.0, 0.0, &control);
+                const ModulationAnalysis a = classifyModulation(makeSpec(in, v.flag("band"), note), &control);
+                if (control.cancelled()) return;
                 out.report = note + a.report;
                 out.constellation = a.constellation;
                 const double base = v.flag("band") && in.hasBand ? in.bandCenter() : 0.0;
@@ -168,15 +170,16 @@ void registerAnalysisTools(ToolSink& sink) {
                    "the carrier frequency offset for the demodulators."},
             {useBandParam()},
             [](const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) {
-                std::vector<cf> x;
                 std::string note;
-                const double fs = prepare(in, v.flag("band"), x, note, control);
-                const double base = v.flag("band") && in.hasBand ? in.bandCenter() : 0.0;
+                const StreamSpec spec = makeSpec(in, v.flag("band"), note);
+                const std::vector<PowerLine> lines = powerLines(spec, &control);
+                if (control.cancelled()) return;
+                const double base = spec.band ? spec.center : 0.0;
                 std::string r = note + "Power  Line height  Line at        Carrier\n";
                 double bestScore = 12.0;
                 double carrier = 0.0;
                 bool found = false;
-                for (const PowerLine& l : powerLines(x, fs)) {
+                for (const PowerLine& l : lines) {
                     char buf[256];
                     std::snprintf(buf, sizeof buf, "x^%-4d %7.1f dB   %-14s %s%s\n", l.order, l.scoreDb, hzText(l.lineFrequency).c_str(),
                                   hzText(base + l.carrier).c_str(), l.scoreDb >= 12 ? "  (strong)" : "");
