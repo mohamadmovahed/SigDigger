@@ -817,7 +817,9 @@ bool MainWindow::openFile(const QString& path, bool ask) {
     std::vector<Annotation> savedAnnotations;
     QJsonObject view;
     const bool hasProject = loadProject(path, f, savedAnnotations, view);
-    if (f.container == Container::Raw && !hasProject && ask) {
+    // A raw file's extension (.dat, .data, .raw, .bin ...) says nothing for sure about its samples: always ask,
+    // starting from the settings last used for this file, else from the guess.
+    if (f.container == Container::Raw && ask) {
         OpenRawDialog dialog(f, static_cast<std::uint64_t>(QFileInfo(path).size()), this);
         if (dialog.exec() != QDialog::Accepted) return false;
         f = dialog.result();
@@ -1033,6 +1035,9 @@ bool MainWindow::loadProject(const QString& dataPath, SignalFile& file, std::vec
         if (root["app"].toString() != QStringLiteral("SigDigger")) continue;
         const QJsonObject fmt = root["format"].toObject();
         if (file.container == Container::Raw && !fmt.isEmpty()) {
+            file.remembered = true;
+            file.rateGuessed = false;
+            file.frequencyGuessed = false;
             SampleFormat sf;
             if (SampleFormat::parse(fmt["name"].toString().toStdString(), sf)) {
                 sf.swapIQ = fmt["swapIQ"].toBool();

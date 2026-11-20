@@ -2,6 +2,12 @@
 // GUI tests (offscreen): open a signal, render the views, select, run tools and recipes.
 #define CATCH_CONFIG_RUNNER
 #include "gui/MainWindow.h"
+#include "gui/OpenRawDialog.h"
+
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include "gui/Playback.h"
 #include "gui/Recipe.h"
 #include "gui/SpectrogramView.h"
@@ -23,6 +29,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <cmath>
 #include <random>
@@ -310,6 +317,55 @@ TEST_CASE("spectrum and time plot keep updating while playing, even when they re
     CHECK(spectraWhilePlaying >= 3);
     CHECK(plotsWhilePlaying >= 3);
     REQUIRE(waitIdle(w));
+}
+
+TEST_CASE("a raw file asks for its format every time it is opened") {
+    QTemporaryDir dir;
+    // ci16 samples in a .data file: the extension says nothing about the format.
+    std::vector<cf> x(48000);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = cf(0.5f * std::cos(0.1f * i), 0.5f * std::sin(0.1f * i));
+    MemorySignal src(x);
+    const QString path = dir.path() + "/capture.data";
+    std::string err;
+    REQUIRE(exportSignal(src, 0, x.size(), {1e6, 0, true}, {}, path.toStdString(), ExportContainer::Raw,
+                         SampleFormat{SampleType::I16, true}, nullptr, &err));
+    MainWindow w;
+    w.show();
+    int dialogs = 0;
+    QString formatShown;
+    // Answers the dialog when it appears: the first time picks ci16 at 48 kS/s, later only reads what it shows.
+    auto answer = [&](bool choose) {
+        QTimer::singleShot(100, [&, choose] {
+            auto* d = qobject_cast<OpenRawDialog*>(QApplication::activeModalWidget());
+            if (!d) return;
+            ++dialogs;
+            auto* format = d->findChild<QComboBox*>();
+            if (choose) {
+                for (int i = 0; i < format->count(); ++i) {
+                    if (format->itemText(i).contains("(ci16_le)")) format->setCurrentIndex(i);
+                }
+                d->findChildren<QLineEdit*>()[0]->setText("48k");
+            }
+            formatShown = format->currentText();
+            d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+    };
+    answer(true);
+    REQUIRE(w.openFile(path));
+    CHECK(dialogs == 1);
+    CHECK(w.currentModel()->sampleCount() == 48000);
+    CHECK(w.currentModel()->sampleRate() == Approx(48e3));
+    answer(false);
+    REQUIRE(w.openFile(path));
+    CHECK(dialogs == 2); // asked again
+    CHECK(formatShown.contains("(ci16_le)")); // starting from the last choice
+    CHECK(w.currentModel()->sampleRate() == Approx(48e3));
+    // Self-describing files do not ask.
+    const QString meta = dir.path() + "/capture2";
+    REQUIRE(exportSignal(src, 0, x.size(), {1e6, 0, true}, {}, meta.toStdString(), ExportContainer::SigMF,
+                         SampleFormat{SampleType::I16, true}, nullptr, &err));
+    REQUIRE(w.openFile(meta + ".sigmf-meta"));
+    CHECK(dialogs == 2);
 }
 
 int main(int argc, char* argv[]) {

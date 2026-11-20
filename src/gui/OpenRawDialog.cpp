@@ -20,9 +20,10 @@ namespace sd {
 OpenRawDialog::OpenRawDialog(const SignalFile& file, std::uint64_t fileBytes, QWidget* parent)
     : QDialog(parent), m_file(file), m_bytes(fileBytes) {
     setWindowTitle(tr("Open Raw Samples"));
-    auto* intro = new QLabel(tr("<b>%1</b> has no header that describes its samples. How are they stored?")
-                                 .arg(QFileInfo(QString::fromStdString(file.path)).fileName().toHtmlEscaped()),
-                             this);
+    QString text = tr("<b>%1</b> has no header that describes its samples. How are they stored?")
+                       .arg(QFileInfo(QString::fromStdString(file.path)).fileName().toHtmlEscaped());
+    if (file.remembered) text += tr("<br><span style='color:gray'>The settings last used for this file are filled in.</span>");
+    auto* intro = new QLabel(text, this);
     intro->setWordWrap(true);
     auto* form = new QFormLayout;
     m_format = new QComboBox(this);

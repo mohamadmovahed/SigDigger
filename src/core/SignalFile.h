@@ -31,6 +31,7 @@ struct SignalFile {
     bool formatFromHeader = false; ///< format and rate come from a header or metadata (no need to ask)
     bool rateGuessed = false;      ///< sample rate guessed from the file name
     bool frequencyGuessed = false; ///< center frequency guessed from the file name
+    bool remembered = false;       ///< format and rates are the ones last used for this file
 };
 
 /// Looks at the file (extension, header, SigMF metadata, name) and fills `out`. Returns false with `error` if

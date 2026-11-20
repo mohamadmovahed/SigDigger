@@ -15,9 +15,11 @@ tools that made a tab can be saved as a **recipe** (a flow) and replayed on othe
 ### Input
 - **Raw IQ files** of any size (memory-mapped, 64-bit offsets): complex or real samples as float 32/64,
   int 32/24/16/8, unsigned 8/16 (RTL-SDR `cu8`), little or big endian, I/Q or Q/I order, header bytes to skip.
-- The format, sample rate and center frequency are guessed from the extension (`.cf32`, `.cfile`, `.cs16`,
-  `.cs8`, `.cu8`, ...) and the name (`433.92MHz`, `2.4Msps`, gqrx's `gqrx_<date>_<time>_<freq>_<rate>_fc.raw`);
-  a dialog confirms them, and the choice is remembered in `<file>.sigdigger`.
+- Raw files say nothing reliable about their samples (`.dat`, `.data`, `.raw`, `.bin` ...), so every time one is
+  opened a dialog asks for the format, sample rate, center frequency and header bytes. It starts from the
+  settings last used for that file (kept in `<file>.sigdigger`), otherwise from a guess based on the extension
+  (`.cf32`, `.cfile`, `.cs16`, `.cs8`, `.cu8`, ...) and the name (`433.92MHz`, `2.4Msps`, gqrx's
+  `gqrx_<date>_<time>_<freq>_<rate>_fc.raw`).
 - **SigMF** recordings (`.sigmf-meta` + `.sigmf-data`): datatype, sample rate, center frequency and
   annotations.
 - **WAV** files: one channel = real, two channels = I/Q (PCM 8/16/24/32-bit, float 32/64, RF64), center
