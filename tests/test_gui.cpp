@@ -306,11 +306,15 @@ TEST_CASE("spectrum and time plot keep updating while playing, even when they re
     SignalView* v = w.currentView();
     const int spectra = v->spectrum()->resultCount();
     const int plots = v->timeView()->resultCount();
-    p->setSpeed(0.1); // 0.15 s of signal in 1.5 s: does not reach the end
+    p->setSpeed(0.1); // slow enough not to reach the end
     p->play();
     QElapsedTimer t;
     t.start();
-    while (t.elapsed() < 1500) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    // Wait for a few updates of each (fast in a release build, slow in an unoptimized one).
+    while (t.elapsed() < 30000 && p->isPlaying() &&
+           (v->spectrum()->resultCount() - spectra < 3 || v->timeView()->resultCount() - plots < 3)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
     CHECK(p->isPlaying()); // still playing: the updates below happened during playback
     const int spectraWhilePlaying = v->spectrum()->resultCount() - spectra;
     const int plotsWhilePlaying = v->timeView()->resultCount() - plots;
@@ -448,7 +452,8 @@ TEST_CASE("playback never shows undrawn parts of the spectrogram or time plot") 
     t.start();
     double worst = 0.0;
     int frames = 0;
-    while (t.elapsed() < 1200 && p->isPlaying()) {
+    // At least 8 frames and some movement (fast in a release build, slow in an unoptimized one).
+    while (p->isPlaying() && t.elapsed() < 30000 && (frames < 8 || m->viewStart() == 0.0)) {
         QElapsedTimer s;
         s.start();
         while (s.elapsed() < 80) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
