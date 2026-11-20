@@ -25,10 +25,15 @@ class ToolDialog : public QDialog {
 public:
     /// `input` covers the whole signal and carries the band and measurements; `selStart`/`selEnd` is the time
     /// selection (empty = none).
-    ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selStart, SamplePos selEnd, QWidget* parent = nullptr);
+    /// `viewStart`/`viewEnd` is the visible time window (offered as an input when it is not the whole signal).
+    ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selStart, SamplePos selEnd, QWidget* parent = nullptr,
+               SamplePos viewStart = 0, SamplePos viewEnd = 0);
 
     ParamValues values() const;
     bool selectionOnly() const;
+    bool visibleOnly() const;
+    /// The chosen input range.
+    void range(SamplePos& begin, SamplePos& end) const;
     /// Text of the first invalid field, or empty.
     QString inputError() const { return m_inputError; }
 
@@ -40,6 +45,9 @@ private:
     std::vector<ParamDef> m_params;
     std::map<std::string, std::function<bool(ParamValues&)>> m_readers; // false = invalid text
     QRadioButton* m_selection = nullptr;
+    QRadioButton* m_visible = nullptr;
+    SamplePos m_viewStart = 0;
+    SamplePos m_viewEnd = 0;
     QLabel* m_error = nullptr;
     QDialogButtonBox* m_buttons = nullptr;
     QString m_inputError;

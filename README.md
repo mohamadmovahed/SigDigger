@@ -41,6 +41,12 @@ All views of a tab share one time range, frequency range, selection and cursor:
   the symbol rate.
 - **Annotations**: from SigMF, from burst detection or added by hand; shown as boxes in the spectrogram.
 
+**Playback** (Play menu and the second toolbar): the views show a time window of a chosen length (`Window`,
+e.g. `100m` for 100 ms) and **Play** (`Space`) moves it through the recording at a chosen speed, given as a
+multiple of real time (`0.01x` ... `1000x`, or any value typed in), optionally in a loop. `Page Up` / `Page Down`
+step one window back / forward, `Home` goes to the start. While playing, the spectrogram only computes the
+columns that scroll in. Tools can run on the visible window only (*Visible window* in every tool dialog).
+
 Mouse: drag = select a time range; **Shift+drag** = select time and frequency (box); **Ctrl+drag**, or drag in the
 spectrum = select a frequency band; wheel = zoom time; Ctrl+wheel = zoom frequency; Shift+wheel = scroll;
 middle drag = pan; double click = clear; right click = tools for the selection.
@@ -60,6 +66,11 @@ the selection (band center / width / edges) or from earlier measurements (symbol
 | Demodulation | AM, FM (with de-emphasis), **PSK / QAM** (BPSK, QPSK, 8PSK, 16/32/64QAM, 2/4-ASK, OOK; RRC matched filter, Gardner timing, decision-directed carrier loop, Gray or differential decoding), **FSK** (2 / 4 tones), **ASK / OOK** |
 
 ### Blind analysis
+All analysis tools read their input (the whole signal, the selection or the visible window, and optionally only
+the selected band) block by block, so they work on recordings of any length: spectra and spectral-line features
+are averaged over the whole input, and the modulation estimate recovers and measures the symbols of the whole
+input (on one core: about 8 s for the symbol rate and 20 s for the modulation of 50 M samples).
+
 - **Symbol rate**: spectral lines of features that are cyclostationary at the symbol rate - the squared
   envelope (PSK / QAM with pulse shaping), the squared sample difference (unshaped PSK), the squared change of the
   instantaneous frequency (FSK) and the envelope (ASK). Lines are found against the local median of the averaged
@@ -71,7 +82,7 @@ the selection (band center / width / edges) or from earlier measurements (symbol
   rings, phase clusters, fourth-order cumulants) into a ranked list: CW, AM, FM, OOK/ASK, 2-FSK, 4-FSK, MSK/GMSK,
   BPSK, 4-ASK, QPSK, 8PSK, 16QAM, 64QAM, OFDM / noise-like. The report lists every measured feature, so a
   doubtful decision can be checked. It is a heuristic: select one signal in time and frequency, with enough
-  symbols, for a good result.
+  symbols, for a good result. The symbol rate search stops at the occupied bandwidth.
 
 ![A demodulated QPSK signal: one sample per symbol, the constellation and the report](docs/images/symbols.png)
 

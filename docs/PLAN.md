@@ -44,8 +44,12 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 - Views never read the whole signal: the spectrogram computes one FFT (or an average of up to 8) per pixel
   column of the visible range, the time view one min/max pair per column. Rendering runs on a worker thread per
   view that always works on the latest request only.
-- Tools stream through their input in blocks (filters, resamplers, demodulators) or load at most 2^24 samples
-  (analysis). Output samples go to a `SignalWriter`.
+- Tools stream through their input in blocks: filters, resamplers and demodulators directly, analyses through a
+  `BlockStream` (optionally with a channel filter for the selected band) feeding accumulators (Welch spectra of
+  the cyclostationary features and of x^M, moments, a random sample of frequency values, symbol statistics per
+  segment). Output samples go to a `SignalWriter`.
+- **Playback** moves the visible window (the model's view) at a multiple of real time; steps are rounded to
+  whole spectrogram columns so the spectrogram copies the columns it already has and computes only the new ones.
 - A selected **band** (Shift+drag in the spectrogram, drag in the spectrum) is passed to tools: parameters with a
   `Fill` hint take its center / width / edges, and analysis tools can move it to 0 Hz and filter it first.
 - **Measurements** (symbol rate, carrier, period-cursor rate) are kept per tab and fill later tools' settings, so
@@ -63,7 +67,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 
 ## 4. Milestones
 
-Status: **M0-M4 done** (this first version).
+Status: **M0-M4 done**, plus whole-input (streaming) analysis and playback.
 
 | # | Milestone | Content |
 |---|---|---|
@@ -73,6 +77,7 @@ Status: **M0-M4 done** (this first version).
 | M3 | Blind analysis | Signal parameters, symbol rate, carrier lines, modulation classifier, burst detection. |
 | M4 | Demodulation and flows | AM, FM, PSK / QAM, FSK, ASK / OOK with bits; recipes; BitDigger hand-off; constellation panel. |
 | M5 | Python scripting | Embedded Python with NumPy (as in BitDigger): console with the signal as a complex64 array, `@sd.tool` Python tools with generated dialogs. |
+| M5b | Audio | Listen while playing (AM / FM / SSB demodulated audio, or the IQ itself) through Qt Multimedia. |
 | M6 | Live SDR input | SoapySDR source (RTL-SDR, HackRF, Airspy, USRP, ...): live waterfall, record to SigMF, run recipes on captures. |
 | M7 | More analysis | Cyclic spectrum (SCF) view, OFDM parameters (FFT size and cyclic prefix from autocorrelation), spread-spectrum chip rate, burst-by-burst demodulation with per-burst sync, GMSK / CPM demodulator, AFC for drifting carriers, eye diagram view. |
 | M8 | Release 1.0 | Performance (SIMD FFT / filters or optional FFTW, parallel spectrogram columns), user documentation, more file formats (SigMF archives, `.complex16u` etc.). |
@@ -83,4 +88,6 @@ Status: **M0-M4 done** (this first version).
   size (the views read only what they show).
 - Filters with more than 64 taps use FFT overlap-save; Extract Channel decimates in stages, so cutting a narrow
   channel from a wide recording costs a few FFTs per input block.
-- Analysis tools load at most 2^24 samples (128 MB); select a part of longer recordings.
+- Analysis tools read the whole input block by block: 50 M samples take about 8 s (symbol rate) and 20 s
+  (modulation) on one core.
+- Playback renders only the new spectrogram columns of each frame.

@@ -9,6 +9,7 @@ qt_add_library(sigdigger_gui STATIC
     TimeView.h TimeView.cpp
     ConstellationView.h ConstellationView.cpp
     SignalView.h SignalView.cpp
+    Playback.h Playback.cpp
     ToolRegistry.h ToolRegistry.cpp
     ToolDialog.h ToolDialog.cpp
     Recipe.h Recipe.cpp

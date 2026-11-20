@@ -17,7 +17,8 @@ QColor accentColor();
 
 /// Line icon drawn in the current text color (accent when checked), sharp at any size.
 /// Names: open, save, zoom-in, zoom-out, zoom-fit, tools, close, copy, select, hand, spectrum, waterfall,
-/// spectrogram, time, constellation, bitdigger, report, info, measure, annotation, levels, recipe, goto.
+/// spectrogram, time, constellation, bitdigger, report, info, measure, annotation, levels, recipe, goto, play, pause, rewind,
+/// step-back, step-forward.
 QIcon lineIcon(const QString& name);
 
 /// The application icon (waterfall with a waveform and a search lens).

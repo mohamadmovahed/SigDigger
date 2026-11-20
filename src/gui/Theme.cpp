@@ -500,6 +500,27 @@ private:
             p.drawEllipse(QPointF(8, 16.5), 1.2, 1.2);
             p.drawEllipse(QPointF(12, 16.5), 1.2, 1.2);
             p.drawEllipse(QPointF(16, 16.5), 1.2, 1.2);
+        } else if (n == "play") {
+            p.setBrush(color);
+            p.drawPolygon(QPolygonF({{8, 5}, {19, 12}, {8, 19}}));
+        } else if (n == "pause") {
+            p.setBrush(color);
+            p.drawRoundedRect(QRectF(7, 5, 3.5, 14), 1, 1);
+            p.drawRoundedRect(QRectF(13.5, 5, 3.5, 14), 1, 1);
+        } else if (n == "rewind") {
+            p.drawLine(QPointF(6, 5), QPointF(6, 19));
+            p.setBrush(color);
+            p.drawPolygon(QPolygonF({{18, 5}, {8, 12}, {18, 19}}));
+        } else if (n == "step-back" || n == "step-forward") {
+            const bool fwd = n == "step-forward";
+            p.setBrush(color);
+            if (fwd) {
+                p.drawPolygon(QPolygonF({{4, 6}, {11, 12}, {4, 18}}));
+                p.drawPolygon(QPolygonF({{12, 6}, {19, 12}, {12, 18}}));
+            } else {
+                p.drawPolygon(QPolygonF({{20, 6}, {13, 12}, {20, 18}}));
+                p.drawPolygon(QPolygonF({{12, 6}, {5, 12}, {12, 18}}));
+            }
         } else if (n == "close") {
             p.drawLine(QPointF(6, 6), QPointF(18, 18));
             p.drawLine(QPointF(18, 6), QPointF(6, 18));

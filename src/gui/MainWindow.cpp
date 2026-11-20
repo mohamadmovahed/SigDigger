@@ -5,6 +5,7 @@
 #include "core/Units.h"
 #include "gui/ConstellationView.h"
 #include "gui/OpenRawDialog.h"
+#include "gui/Playback.h"
 #include "gui/Panels.h"
 #include "gui/Recipe.h"
 #include "gui/SpectrogramView.h"
@@ -147,9 +148,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
     QStringList folders = ToolRegistry::defaultPluginFolders();
     m_tools->loadPlugins(folders);
 
+    m_playback = new PlaybackController(this);
+    m_playback->setQuantum([this] {
+        SignalView* v = currentView();
+        return v ? v->spectrogram()->columnSamples() : 0.0;
+    });
     createActions();
     createMenus();
     createToolBar();
+    createPlaybackBar();
     createDocks();
     createStatusBar();
     loadSettings();
@@ -257,6 +264,20 @@ void MainWindow::createActions() {
         for (auto& d : m_docs) d->view->spectrum()->setShowMaxHold(on);
     });
 
+    auto* play = add("play", tr("&Play / Pause"), QKeySequence(Qt::Key_Space), "play");
+    play->setCheckable(true);
+    play->setToolTip(tr("Play: move the visible window through the signal (Space)"));
+    connect(play, &QAction::triggered, this, [this] { m_playback->toggle(); });
+    connect(add("rewind", tr("Go to &Start"), QKeySequence(Qt::Key_Home), "rewind"), &QAction::triggered, this,
+            [this] { m_playback->rewind(); });
+    connect(add("stepBack", tr("Previous &Window"), QKeySequence(Qt::Key_PageUp), "step-back"), &QAction::triggered, this,
+            [this] { m_playback->stepBack(); });
+    connect(add("stepForward", tr("&Next Window"), QKeySequence(Qt::Key_PageDown), "step-forward"), &QAction::triggered, this,
+            [this] { m_playback->stepForward(); });
+    connect(m_playback, &PlaybackController::playingChanged, this, [this](bool on) {
+        m_act["play"]->setChecked(on);
+        m_act["play"]->setIcon(lineIcon(on ? "pause" : "play"));
+    });
     connect(add("plugins", tr("&Plugins...")), &QAction::triggered, this, &MainWindow::showPlugins);
     connect(add("saveRecipe", tr("&Save Recipe of This Tab..."), {}, "recipe"), &QAction::triggered, this, &MainWindow::saveRecipeOfTab);
     connect(add("recipesFolder", tr("Open Recipes &Folder")), &QAction::triggered, this, [] {
@@ -342,6 +363,11 @@ void MainWindow::createMenus() {
             for (auto& d : m_docs) d->view->update();
         });
     }
+    QMenu* playMenu = menuBar()->addMenu(tr("&Play"));
+    playMenu->addAction(m_act["play"]);
+    playMenu->addAction(m_act["rewind"]);
+    playMenu->addAction(m_act["stepBack"]);
+    playMenu->addAction(m_act["stepForward"]);
     m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
     buildToolsMenu();
     QMenu* help = menuBar()->addMenu(tr("&Help"));
@@ -504,6 +530,85 @@ void MainWindow::createToolBar() {
     connect(m_autoLevels, &QCheckBox::toggled, this, [this](bool on) {
         if (auto* m = currentModel()) m->setAutoLevels(on);
     });
+}
+
+void MainWindow::createPlaybackBar() {
+    addToolBarBreak();
+    QToolBar* tb = addToolBar(tr("Playback"));
+    tb->setObjectName("playbackToolBar");
+    tb->setMovable(false);
+    tb->setIconSize(QSize(20, 20));
+    tb->addAction(m_act["rewind"]);
+    tb->addAction(m_act["stepBack"]);
+    tb->addAction(m_act["play"]);
+    tb->addAction(m_act["stepForward"]);
+    tb->addSeparator();
+    auto labeled = [tb](const QString& text, QWidget* w) {
+        auto* box = new QWidget(tb);
+        box->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+        auto* l = new QHBoxLayout(box);
+        l->setContentsMargins(4, 0, 4, 0);
+        l->setSpacing(4);
+        l->addWidget(new QLabel(text, box));
+        l->addWidget(w);
+        tb->addWidget(box);
+    };
+    m_windowEdit = new QLineEdit(tb);
+    m_windowEdit->setFixedWidth(90);
+    m_windowEdit->setToolTip(tr("Length of the visible time window in seconds (100m = 100 ms, 2u = 2 \u00b5s). "
+                                "Playback moves this window through the signal."));
+    labeled(tr("Window"), m_windowEdit);
+    m_speedCombo = new QComboBox(tb);
+    m_speedCombo->setEditable(true);
+    m_speedCombo->setToolTip(tr("Playback speed as a multiple of real time (type any value, e.g. 0.02 or 250)"));
+    for (const char* s : {"0.001", "0.01", "0.1", "0.25", "0.5", "1", "2", "5", "10", "100", "1000"}) {
+        m_speedCombo->addItem(QStringLiteral("%1x").arg(QString::fromLatin1(s)));
+    }
+    m_speedCombo->setCurrentText(QStringLiteral("1x"));
+    labeled(tr("Speed"), m_speedCombo);
+    m_loopCheck = new QCheckBox(tr("Loop"), tb);
+    tb->addWidget(m_loopCheck);
+    tb->addSeparator();
+    m_playPosition = new QLabel(tb);
+    m_playPosition->setMinimumWidth(260);
+    tb->addWidget(m_playPosition);
+
+    connect(m_windowEdit, &QLineEdit::editingFinished, this, [this] {
+        double s = 0;
+        if (parseSI(m_windowEdit->text().toStdString(), s) && s > 0) m_playback->setWindowSeconds(s);
+        syncPlaybackBar();
+    });
+    auto applySpeed = [this] {
+        QString t = m_speedCombo->currentText().trimmed();
+        if (t.endsWith(QLatin1Char('x'))) t.chop(1);
+        double x = 0;
+        if (parseSI(t.toStdString(), x) && x > 0) {
+            m_playback->setSpeed(x);
+            QSettings().setValue("play/speed", x);
+        }
+    };
+    connect(m_speedCombo, &QComboBox::currentTextChanged, this, applySpeed);
+    connect(m_loopCheck, &QCheckBox::toggled, this, [this](bool on) { m_playback->setLoop(on); });
+    const double speed = QSettings().value("play/speed", 1.0).toDouble();
+    m_speedCombo->setCurrentText(QString::number(speed, 'g', 6) + QLatin1Char('x'));
+    applySpeed();
+}
+
+void MainWindow::syncPlaybackBar() {
+    SignalModel* m = currentModel();
+    if (!m) {
+        m_playPosition->clear();
+        if (!m_windowEdit->hasFocus()) m_windowEdit->clear();
+        return;
+    }
+    const double fs = m->sampleRate();
+    if (!m_windowEdit->hasFocus()) {
+        m_windowEdit->setText(QString::fromStdString(formatSI(m->viewLength() / fs, 4)).remove(QLatin1Char(' ')) + QLatin1Char('s'));
+    }
+    m_playPosition->setText(tr("%1 .. %2 of %3")
+                                .arg(QString::fromStdString(formatTime(m->viewStart() / fs, 4)),
+                                     QString::fromStdString(formatTime(m->viewEnd() / fs, 4)),
+                                     QString::fromStdString(formatTime(static_cast<double>(m->sampleCount()) / fs, 4))));
 }
 
 void MainWindow::createDocks() {
@@ -675,6 +780,9 @@ int MainWindow::addDocument(std::unique_ptr<Document> doc) {
     connect(doc->model, &SignalModel::displayChanged, this, [this, model = doc->model] {
         if (model == currentModel()) syncToolbar();
     });
+    connect(doc->model, &SignalModel::viewChanged, this, [this, model = doc->model] {
+        if (model == currentModel()) syncPlaybackBar();
+    });
     connect(doc->model, &SignalModel::selectionChanged, this, [this, model = doc->model] {
         // Keep the period-cursor rate available to tools.
         for (auto& d : m_docs) {
@@ -765,6 +873,7 @@ void MainWindow::closeDocument(int index) {
     std::unique_ptr<Document> doc = std::move(m_docs[static_cast<std::size_t>(index)]);
     m_docs.erase(m_docs.begin() + index);
     saveProject(*doc);
+    m_playback->setModel(nullptr);
     m_constellation->setModel(nullptr);
     m_measurements->setModel(nullptr);
     m_annotations->setModel(nullptr);
@@ -783,6 +892,8 @@ void MainWindow::onTabChanged(int index) {
     m_current = index;
     Document* d = current();
     if (!d) {
+        m_playback->setModel(nullptr);
+        syncPlaybackBar();
         m_stack->setCurrentWidget(m_welcome);
         m_constellation->setModel(nullptr);
         m_measurements->setModel(nullptr);
@@ -794,6 +905,8 @@ void MainWindow::onTabChanged(int index) {
         return;
     }
     m_stack->setCurrentWidget(d->view);
+    m_playback->setModel(d->model);
+    syncPlaybackBar();
     m_constellation->setModel(d->model);
     m_measurements->setModel(d->model);
     m_measurements->setMeasurements(d->measurements);
@@ -845,7 +958,8 @@ void MainWindow::updateActions() {
     const Document* d = current();
     const bool has = d != nullptr;
     for (const char* k : {"export", "properties", "close", "selectAll", "selectVisible", "clearSel", "annotate", "goto", "zoomIn",
-                          "zoomOut", "zoomFit", "zoomSel", "freqIn", "freqOut", "scrollLeft", "scrollRight", "saveRecipe"}) {
+                          "zoomOut", "zoomFit", "zoomSel", "freqIn", "freqOut", "scrollLeft", "scrollRight", "saveRecipe", "play",
+                          "rewind", "stepBack", "stepForward"}) {
         m_act[k]->setEnabled(has);
     }
     m_act["saveRecipe"]->setEnabled(has && !d->recipe.isEmpty());
@@ -1325,20 +1439,36 @@ void MainWindow::runTool(const ITool* tool) {
         return;
     }
     const ToolInput in = makeInput(*d);
-    ToolDialog dialog(*tool, in, d->model->selectionStart(), d->model->selectionEnd(), this);
+    const auto viewStart = static_cast<SamplePos>(std::max(0.0, std::floor(d->model->viewStart())));
+    const auto viewEnd = static_cast<SamplePos>(std::min(static_cast<double>(d->model->sampleCount()), std::ceil(d->model->viewEnd())));
+    ToolDialog dialog(*tool, in, d->model->selectionStart(), d->model->selectionEnd(), this, viewStart, viewEnd);
     if (dialog.exec() != QDialog::Accepted) return;
-    runToolWith(*tool, dialog.values(), dialog.selectionOnly());
+    SamplePos begin = 0, end = 0;
+    dialog.range(begin, end);
+    if (begin == 0 && end == d->model->sampleCount()) end = 0; // whole signal
+    runToolOnRange(*tool, dialog.values(), begin, end);
 }
 
 bool MainWindow::runToolWith(const ITool& tool, const ParamValues& values, bool selectionOnly) {
     Document* d = current();
-    if (!d || jobRunning()) return false;
-    ToolInput in = makeInput(*d);
+    if (!d) return false;
     if (selectionOnly && d->model->hasSelection()) {
-        in.begin = d->model->selectionStart();
-        in.end = d->model->selectionEnd();
+        return runToolOnRange(tool, values, d->model->selectionStart(), d->model->selectionEnd());
     }
-    const QJsonObject step = recipeStep(tool, values, in, selectionOnly && d->model->hasSelection());
+    return runToolOnRange(tool, values, 0, 0);
+}
+
+bool MainWindow::runToolOnRange(const ITool& tool, const ParamValues& values, SamplePos begin, SamplePos end) {
+    Document* d = current();
+    if (!d || jobRunning()) return false;
+    m_playback->pause();
+    ToolInput in = makeInput(*d);
+    const bool part = end > begin;
+    if (part) {
+        in.begin = std::min<SamplePos>(begin, d->model->sampleCount());
+        in.end = std::min<SamplePos>(end, d->model->sampleCount());
+    }
+    const QJsonObject step = recipeStep(tool, values, in, part);
     auto task = std::make_shared<Task>();
     task->label = qs(tool.info().name);
     auto src = d->source;

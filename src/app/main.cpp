@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
+#include "gui/Playback.h"
 #include "gui/Theme.h"
 
 #include <QAction>
@@ -27,7 +28,8 @@ int main(int argc, char* argv[]) {
                                   "file");
     const QCommandLineOption size("size", "Window size for --screenshot, e.g. 1400x900", "WxH", "1400x900");
     const QCommandLineOption waterfall("waterfall", "Start in the waterfall layout");
-    parser.addOptions({shot, size, waterfall});
+    const QCommandLineOption windowSeconds("window", "Show a time window of this many seconds (e.g. 0.1)", "seconds");
+    parser.addOptions({shot, size, waterfall, windowSeconds});
     parser.process(app);
 
     sd::MainWindow window;
@@ -37,6 +39,7 @@ int main(int argc, char* argv[]) {
     }
     window.show();
     for (const QString& f : parser.positionalArguments()) window.openFile(f, !parser.isSet(shot));
+    if (parser.isSet(windowSeconds)) window.playback()->setWindowSeconds(parser.value(windowSeconds).toDouble());
     if (parser.isSet(waterfall)) {
         for (QAction* a : window.findChildren<QAction*>()) {
             if (a->shortcut() == QKeySequence(QStringLiteral("Ctrl+2"))) a->trigger();

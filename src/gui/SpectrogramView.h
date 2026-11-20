@@ -34,6 +34,10 @@ public:
     /// True while a render is queued or running (tests wait for it).
     bool renderBusy() const { return m_pending || m_worker->busy(); }
     const QImage& image() const { return m_image; }
+    /// Samples per pixel column along the time axis (playback steps are rounded to it).
+    double columnSamples() const { return m_model->viewLength() / std::max(1, timeLength()); }
+    /// Columns the last render copied from the one before (tests).
+    int lastReusedColumns() const { return m_rendered ? m_rendered->reused : 0; }
 
 signals:
     void contextMenuRequested(const QPoint& globalPos);
@@ -57,6 +61,11 @@ private:
         int nFreq = 0;
         double viewStart = 0, viewLength = 1, freqLow = 0, freqHigh = 1;
         float lo = 0, hi = 0;
+        std::size_t fftSize = 0;
+        WindowType window = WindowType::Hann;
+        double sampleRate = 0;
+        const SignalSource* source = nullptr;
+        int reused = 0; // columns copied from the previous render (playback / scrolling)
     };
 
     void scheduleRender();

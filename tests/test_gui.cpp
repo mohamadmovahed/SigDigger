@@ -2,6 +2,7 @@
 // GUI tests (offscreen): open a signal, render the views, select, run tools and recipes.
 #define CATCH_CONFIG_RUNNER
 #include "gui/MainWindow.h"
+#include "gui/Playback.h"
 #include "gui/Recipe.h"
 #include "gui/SpectrogramView.h"
 #include "gui/SpectrumView.h"
@@ -209,6 +210,75 @@ TEST_CASE("burst annotations and the example plugin") {
     INFO(msgs.join("\n").toStdString());
     REQUIRE(reg.find("example.power"));
 #endif
+}
+
+TEST_CASE("playback moves a time window through the signal") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path()); // 320000 samples at 1 MS/s = 0.32 s
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    SignalModel* m = w.currentModel();
+    PlaybackController* p = w.playback();
+    REQUIRE(p->model() == m);
+    p->setWindowSeconds(0.02);
+    CHECK(m->viewLength() == Approx(20000));
+    CHECK(m->viewStart() == Approx(0));
+    REQUIRE(waitIdle(w));
+
+    // Steps by whole windows.
+    p->stepForward();
+    CHECK(m->viewStart() == Approx(20000));
+    p->stepBack();
+    CHECK(m->viewStart() == Approx(0));
+
+    // A step that is a whole number of columns reuses the columns already computed.
+    const double col = w.currentView()->spectrogram()->columnSamples();
+    REQUIRE(col > 0);
+    REQUIRE(p->advance(col * 10));
+    CHECK(m->viewStart() == Approx(col * 10));
+    REQUIRE(waitIdle(w));
+    CHECK(w.currentView()->spectrogram()->lastReusedColumns() > 0);
+
+    // Play at 0.1x real time for about half a second: the window moves about 50 ms of signal.
+    p->rewind();
+    p->setSpeed(0.1);
+    p->play();
+    CHECK(p->isPlaying());
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 500) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    p->pause();
+    const double moved = m->viewStart();
+    CHECK(moved > 25000);
+    CHECK(moved < 100000);
+    CHECK(m->viewLength() == Approx(20000)); // the window keeps its length
+
+    // At the end playback stops, or starts over with loop on.
+    p->setSpeed(100.0);
+    p->play();
+    t.restart();
+    while (p->isPlaying() && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    CHECK_FALSE(p->isPlaying());
+    CHECK(m->viewEnd() == Approx(320000));
+    p->setLoop(true);
+    CHECK(p->advance(10000));
+    CHECK(m->viewStart() < 1.0);
+
+    // A tool on the visible window only.
+    m->setView(100000, 20000);
+    const ITool* params = w.tools().find("analysis.params");
+    ParamValues v;
+    for (const ParamDef& d : params->params()) {
+        if (d.type == ParamDef::Type::Real) v.setReal(d.id, d.defaultReal);
+        else v.set(d.id, d.defaultValue);
+    }
+    REQUIRE(w.runToolOnRange(*params, v, 100000, 120000));
+    REQUIRE(w.waitForJob());
+    CHECK(w.reportText().contains("20000 samples"));
+    REQUIRE(w.currentRecipe().size() == 1);
+    CHECK(w.currentRecipe()[0].toObject()["begin"].toString() == "100000");
 }
 
 int main(int argc, char* argv[]) {

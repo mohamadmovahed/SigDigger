@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "gui/SignalModel.h"
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QPointer>
+
+#include <functional>
+
+class QTimer;
+
+namespace sd {
+
+/// Plays a signal: moves the visible time window forward at a chosen speed (a multiple of real time), like the
+/// play button of a recording viewer. The window length is the model's view length. Steps are rounded to whole
+/// spectrogram columns (see setQuantum) so the spectrogram only computes the new columns.
+class PlaybackController : public QObject {
+    Q_OBJECT
+public:
+    explicit PlaybackController(QObject* parent = nullptr);
+
+    void setModel(SignalModel* model);
+    SignalModel* model() const { return m_model; }
+
+    bool isPlaying() const { return m_playing; }
+    /// Speed as a multiple of real time (1 = the window moves by one second of signal per second).
+    double speed() const { return m_speed; }
+    void setSpeed(double x);
+    bool loop() const { return m_loop; }
+    void setLoop(bool on) { m_loop = on; }
+    /// Samples per step unit (a spectrogram column); 0 = no rounding.
+    void setQuantum(std::function<double()> quantum) { m_quantum = std::move(quantum); }
+    /// Frames per second of the animation.
+    void setFrameRate(int fps);
+
+    /// Sets the window length in seconds (keeps the window's start).
+    void setWindowSeconds(double seconds);
+    /// Advances the window by `samples` (the same rounding and end handling as playback). Returns false at the end.
+    bool advance(double samples);
+
+public slots:
+    void play();
+    void pause();
+    void toggle();
+    void rewind();
+    void stepForward();
+    void stepBack();
+
+signals:
+    void playingChanged(bool playing);
+
+private:
+    void tick();
+
+    QPointer<SignalModel> m_model;
+    QTimer* m_timer;
+    QElapsedTimer m_clock;
+    bool m_playing = false;
+    double m_speed = 1.0;
+    bool m_loop = false;
+    double m_carry = 0.0; ///< fraction of a step not applied yet
+    std::function<double()> m_quantum;
+};
+
+} // namespace sd

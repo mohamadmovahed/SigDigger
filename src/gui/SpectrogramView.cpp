@@ -119,8 +119,13 @@ void SpectrogramView::startRender() {
     const WindowType window = m_model->window();
     const int generation = ++m_generation;
     QPointer<SpectrogramView> self(this);
+    const std::shared_ptr<const Rendered> prev = m_rendered;
     m_worker->request([=](const std::atomic<bool>& cancelled) {
         auto out = std::make_shared<Rendered>();
+        out->fftSize = fft;
+        out->window = window;
+        out->sampleRate = fs;
+        out->source = src.get();
         out->nTime = nTime;
         out->nFreq = nFreq;
         out->viewStart = viewStart;
@@ -134,6 +139,16 @@ void SpectrogramView::startRender() {
         std::vector<float> acc(fft);
         const double spc = viewLength / nTime; // samples per column
         const int K = static_cast<int>(std::clamp(std::floor(spc / static_cast<double>(fft)), 1.0, 8.0));
+        // When the view only moved by whole columns (playback, scrolling), copy the columns already computed.
+        long shift = 0;
+        bool reuse = prev && prev->source == src.get() && prev->nTime == nTime && prev->nFreq == nFreq && prev->fftSize == fft &&
+                     prev->window == window && prev->sampleRate == fs && prev->viewLength == viewLength &&
+                     prev->freqLow == fLow && prev->freqHigh == fHigh;
+        if (reuse) {
+            const double s = (viewStart - prev->viewStart) / spc;
+            shift = std::lround(s);
+            reuse = std::abs(s - static_cast<double>(shift)) < 1e-3 && std::abs(shift) < nTime;
+        }
         const double binHz = fs / static_cast<double>(fft);
         // Bin range per output row: precompute.
         std::vector<int> b0(static_cast<std::size_t>(nFreq)), b1(static_cast<std::size_t>(nFreq));
@@ -148,6 +163,14 @@ void SpectrogramView::startRender() {
         }
         for (int t = 0; t < nTime; ++t) {
             if (cancelled) return;
+            if (reuse && t + shift >= 0 && t + shift < nTime) {
+                const auto from = static_cast<std::size_t>(t + shift) * static_cast<std::size_t>(nFreq);
+                std::copy(prev->db.begin() + static_cast<std::ptrdiff_t>(from),
+                          prev->db.begin() + static_cast<std::ptrdiff_t>(from + static_cast<std::size_t>(nFreq)),
+                          out->db.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(t) * static_cast<std::size_t>(nFreq)));
+                ++out->reused;
+                continue;
+            }
             std::fill(acc.begin(), acc.end(), 0.0f);
             const double colStart = viewStart + t * spc;
             for (int k = 0; k < K; ++k) {

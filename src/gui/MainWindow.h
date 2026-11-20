@@ -22,6 +22,7 @@ class QCheckBox;
 class QComboBox;
 class QDockWidget;
 class QLabel;
+class QLineEdit;
 class QMenu;
 class QProgressBar;
 class QDoubleSpinBox;
@@ -33,6 +34,7 @@ class QToolButton;
 namespace sd {
 
 class ToolRegistry;
+class PlaybackController;
 class ConstellationView;
 class MeasurementPanel;
 class AnnotationPanel;
@@ -65,6 +67,9 @@ public:
 
     /// Runs a tool without its dialog (scripts, tests, recipes) on the current tab. Returns false when busy.
     bool runToolWith(const ITool& tool, const ParamValues& values, bool selectionOnly);
+    /// Runs a tool on [begin, end) of the current tab (begin == end: the whole signal).
+    bool runToolOnRange(const ITool& tool, const ParamValues& values, SamplePos begin, SamplePos end);
+    PlaybackController* playback() const { return m_playback; }
     /// Runs a recipe on the current tab in the background.
     bool runRecipeSteps(const QJsonArray& steps, const QString& name);
     bool jobRunning() const;
@@ -106,6 +111,8 @@ private:
     void createActions();
     void createMenus();
     void createToolBar();
+    void createPlaybackBar();
+    void syncPlaybackBar();
     void createDocks();
     void createStatusBar();
     void loadSettings();
@@ -186,6 +193,11 @@ private:
     QDoubleSpinBox* m_dbMin = nullptr;
     QDoubleSpinBox* m_dbMax = nullptr;
     QCheckBox* m_autoLevels = nullptr;
+    PlaybackController* m_playback = nullptr;
+    QComboBox* m_speedCombo = nullptr;
+    QLineEdit* m_windowEdit = nullptr;
+    QCheckBox* m_loopCheck = nullptr;
+    QLabel* m_playPosition = nullptr;
 
     ConstellationView* m_constellation = nullptr;
     MeasurementPanel* m_measurements = nullptr;

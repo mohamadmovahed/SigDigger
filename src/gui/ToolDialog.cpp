@@ -76,8 +76,10 @@ std::optional<double> fillValue(Fill fill, const ToolInput& in) {
     return std::nullopt;
 }
 
-ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selStart, SamplePos selEnd, QWidget* parent)
-    : QDialog(parent), m_tool(tool), m_input(input), m_params(tool.params()), m_selStart(selStart), m_selEnd(selEnd) {
+ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selStart, SamplePos selEnd, QWidget* parent,
+                       SamplePos viewStart, SamplePos viewEnd)
+    : QDialog(parent), m_tool(tool), m_input(input), m_params(tool.params()), m_viewStart(viewStart), m_viewEnd(viewEnd),
+      m_selStart(selStart), m_selEnd(selEnd) {
     const ToolInfo info = tool.info();
     setWindowTitle(qs(info.name));
     QSettings settings;
@@ -206,9 +208,16 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selS
     const double dur = static_cast<double>(selEnd - selStart) / input.info.sampleRate;
     m_selection = new QRadioButton(selEnd > selStart ? tr("Selection (%1)").arg(qs(formatTime(dur))) : tr("Selection"), scope);
     m_selection->setEnabled(selEnd > selStart);
+    const bool partView = viewEnd > viewStart && (viewStart > input.begin || viewEnd < input.end);
+    m_visible = new QRadioButton(partView ? tr("Visible window (%1)").arg(qs(formatTime(static_cast<double>(viewEnd - viewStart) / input.info.sampleRate)))
+                                          : tr("Visible window"),
+                                 scope);
+    m_visible->setEnabled(partView);
+    m_visible->setToolTip(tr("Only the part of the signal shown in the views (e.g. while playing)"));
     (selEnd > selStart ? m_selection : whole)->setChecked(true);
     row->addWidget(whole);
     row->addWidget(m_selection);
+    row->addWidget(m_visible);
     row->addStretch();
     form->addRow(tr("Input:"), scope);
     if (input.hasBand) {
@@ -234,6 +243,7 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, SamplePos selS
     setMinimumWidth(460);
 
     connect(whole, &QRadioButton::toggled, this, &ToolDialog::validate);
+    connect(m_visible, &QRadioButton::toggled, this, &ToolDialog::validate);
     connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(m_buttons, &QDialogButtonBox::accepted, this, [this, id = qs(info.id)] {
         QSettings s;
@@ -259,6 +269,23 @@ bool ToolDialog::selectionOnly() const {
     return m_selection->isChecked();
 }
 
+bool ToolDialog::visibleOnly() const {
+    return m_visible->isChecked();
+}
+
+void ToolDialog::range(SamplePos& begin, SamplePos& end) const {
+    if (selectionOnly()) {
+        begin = m_selStart;
+        end = m_selEnd;
+    } else if (visibleOnly()) {
+        begin = m_viewStart;
+        end = m_viewEnd;
+    } else {
+        begin = m_input.begin;
+        end = m_input.end;
+    }
+}
+
 void ToolDialog::validate() {
     ParamValues v;
     m_inputError.clear();
@@ -273,10 +300,7 @@ void ToolDialog::validate() {
     std::string error = m_inputError.toStdString();
     if (error.empty()) {
         ToolInput in = m_input;
-        if (selectionOnly()) {
-            in.begin = m_selStart;
-            in.end = m_selEnd;
-        }
+        range(in.begin, in.end);
         error = m_tool.validate(v, in);
     }
     m_error->setText(qs(error));
