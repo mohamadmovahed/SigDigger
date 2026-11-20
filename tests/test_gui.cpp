@@ -281,6 +281,37 @@ TEST_CASE("playback moves a time window through the signal") {
     CHECK(w.currentRecipe()[0].toObject()["begin"].toString() == "100000");
 }
 
+TEST_CASE("spectrum and time plot keep updating while playing, even when they render slowly") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    SignalModel* m = w.currentModel();
+    // A large FFT makes the spectrum take longer than one playback frame.
+    m->setFftSize(65536);
+    PlaybackController* p = w.playback();
+    p->setWindowSeconds(0.1);
+    REQUIRE(waitIdle(w));
+    SignalView* v = w.currentView();
+    const int spectra = v->spectrum()->resultCount();
+    const int plots = v->timeView()->resultCount();
+    p->setSpeed(0.1); // 0.15 s of signal in 1.5 s: does not reach the end
+    p->play();
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 1500) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    CHECK(p->isPlaying()); // still playing: the updates below happened during playback
+    const int spectraWhilePlaying = v->spectrum()->resultCount() - spectra;
+    const int plotsWhilePlaying = v->timeView()->resultCount() - plots;
+    p->pause();
+    INFO("spectrum updates " << spectraWhilePlaying << ", time plot updates " << plotsWhilePlaying);
+    CHECK(spectraWhilePlaying >= 3);
+    CHECK(plotsWhilePlaying >= 3);
+    REQUIRE(waitIdle(w));
+}
+
 int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);

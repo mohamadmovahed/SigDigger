@@ -21,7 +21,9 @@ public:
     ~SpectrumView() override;
 
     QRect plotRect() const;
-    bool renderBusy() const { return m_pending || m_worker->busy(); }
+    /// Renders shown so far (tests).
+    int resultCount() const { return m_results; }
+    bool renderBusy() const { return m_pending || m_inFlight || m_worker->busy(); }
     const Psd* psd() const { return m_psd.get(); }
     void setShowMaxHold(bool on);
     bool showMaxHold() const { return m_maxHold; }
@@ -55,6 +57,13 @@ private:
     float m_yHi = 0.0f;
     bool m_pending = false;
     int m_generation = 0;
+    // One render at a time: while one runs, new requests only mark the view dirty; when the result arrives it is
+    // shown and, if dirty, the next render starts. (Cancelling a running render on every request starves the
+    // view during playback: no render would ever finish.)
+    bool m_inFlight = false;
+    int m_results = 0;
+    bool m_dirty = false;
+    void renderDone();
     bool m_maxHold = true;
     QString m_source; ///< "selection" / "view"
     enum class Drag { None, Band, Pan };

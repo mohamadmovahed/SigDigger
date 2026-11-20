@@ -48,6 +48,7 @@ SpectrogramView::~SpectrogramView() {
 void SpectrogramView::setOrientation(Qt::Orientation o) {
     if (o == m_orientation) return;
     m_orientation = o;
+    ++m_generation; // a render in flight has the old orientation's size
     m_image = QImage();
     m_rendered.reset();
     scheduleRender();
@@ -107,6 +108,11 @@ void SpectrogramView::startRender() {
     if (!m_model->source() || !isVisible()) {
         return;
     }
+    if (m_inFlight) {
+        m_dirty = true;
+        return;
+    }
+    m_inFlight = true;
     const int nTime = std::clamp(timeLength(), 1, 4096);
     const int nFreq = std::clamp(freqLength(), 1, 4096);
     auto src = m_model->source();
@@ -162,7 +168,7 @@ void SpectrogramView::startRender() {
             bc[static_cast<std::size_t>(r)] = ((f0 + f1) / 2.0) / binHz + static_cast<double>(fft / 2);
         }
         for (int t = 0; t < nTime; ++t) {
-            if (cancelled) return;
+            if (cancelled) break; // only when the view goes away
             if (reuse && t + shift >= 0 && t + shift < nTime) {
                 const auto from = static_cast<std::size_t>(t + shift) * static_cast<std::size_t>(nFreq);
                 std::copy(prev->db.begin() + static_cast<std::ptrdiff_t>(from),
@@ -214,7 +220,9 @@ void SpectrogramView::startRender() {
         QMetaObject::invokeMethod(
             self.data(),
             [self, out, generation] {
-                if (self && generation == self->m_generation) self->onRendered(out);
+                if (!self) return;
+                self->renderDone();
+                if (generation == self->m_generation) self->onRendered(out);
             },
             Qt::QueuedConnection);
     });
@@ -535,6 +543,18 @@ void SpectrogramView::wheelEvent(QWheelEvent* e) {
 
 void SpectrogramView::leaveEvent(QEvent*) {
     m_model->clearCursor();
+}
+
+} // namespace sd
+
+namespace sd {
+
+void SpectrogramView::renderDone() {
+    m_inFlight = false;
+    if (m_dirty) {
+        m_dirty = false;
+        scheduleRender();
+    }
 }
 
 } // namespace sd

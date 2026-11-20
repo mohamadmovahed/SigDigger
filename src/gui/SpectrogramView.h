@@ -32,7 +32,7 @@ public:
     Qt::Orientation orientation() const { return m_orientation; }
     QRect plotRect() const;
     /// True while a render is queued or running (tests wait for it).
-    bool renderBusy() const { return m_pending || m_worker->busy(); }
+    bool renderBusy() const { return m_pending || m_inFlight || m_worker->busy(); }
     const QImage& image() const { return m_image; }
     /// Samples per pixel column along the time axis (playback steps are rounded to it).
     double columnSamples() const { return m_model->viewLength() / std::max(1, timeLength()); }
@@ -90,6 +90,12 @@ private:
     QImage m_image;
     bool m_pending = false;
     int m_generation = 0;
+    // One render at a time: while one runs, new requests only mark the view dirty; when the result arrives it is
+    // shown and, if dirty, the next render starts. (Cancelling a running render on every request starves the
+    // view during playback: no render would ever finish.)
+    bool m_inFlight = false;
+    bool m_dirty = false;
+    void renderDone();
 
     enum class Drag { None, Time, Box, Band, Pan };
     Drag m_drag = Drag::None;

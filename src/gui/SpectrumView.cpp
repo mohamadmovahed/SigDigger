@@ -85,6 +85,11 @@ void SpectrumView::showEvent(QShowEvent*) {
 void SpectrumView::startRender() {
     m_pending = false;
     if (!m_model->source() || !isVisible()) return;
+    if (m_inFlight) {
+        m_dirty = true;
+        return;
+    }
+    m_inFlight = true;
     auto src = m_model->source();
     SamplePos begin, end;
     if (m_model->hasSelection()) {
@@ -103,15 +108,16 @@ void SpectrumView::startRender() {
     const double fs = m_model->sampleRate();
     const int generation = ++m_generation;
     QPointer<SpectrumView> self(this);
-    m_worker->request([=](const std::atomic<bool>& cancelled) {
-        if (cancelled) return;
+    m_worker->request([=](const std::atomic<bool>&) {
         auto psd = std::make_shared<Psd>(computePsd(*src, begin, end, o));
-        if (cancelled) return;
         QMetaObject::invokeMethod(
             self.data(),
             [self, psd, generation, fs] {
-                if (!self || generation != self->m_generation) return;
+                if (!self) return;
+                self->renderDone();
+                if (generation != self->m_generation) return;
                 self->m_psd = psd;
+                ++self->m_results;
                 self->m_psdRate = fs;
                 // Y range from the data.
                 std::vector<float> v = psd->averageDb;
@@ -296,6 +302,18 @@ void SpectrumView::wheelEvent(QWheelEvent* e) {
     if (steps == 0) return;
     m_model->zoomFreq(std::pow(0.8, steps), xToFreq(e->position().x()));
     e->accept();
+}
+
+} // namespace sd
+
+namespace sd {
+
+void SpectrumView::renderDone() {
+    m_inFlight = false;
+    if (m_dirty) {
+        m_dirty = false;
+        scheduleRender();
+    }
 }
 
 } // namespace sd

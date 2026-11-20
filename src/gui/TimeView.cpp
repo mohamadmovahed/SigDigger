@@ -81,6 +81,11 @@ void TimeView::showEvent(QShowEvent*) {
 void TimeView::startRender() {
     m_pending = false;
     if (!m_model->source() || !isVisible()) return;
+    if (m_inFlight) {
+        m_dirty = true;
+        return;
+    }
+    m_inFlight = true;
     auto src = m_model->source();
     const TimeMode mode = m_model->timeMode();
     const double fs = m_model->sampleRate();
@@ -138,7 +143,7 @@ void TimeView::startRender() {
             d->mx.assign(static_cast<std::size_t>(d->traces), std::vector<float>(static_cast<std::size_t>(width), 0.0f));
             const std::size_t maxPerColumn = viewLength > 16e6 ? 4096 : static_cast<std::size_t>(std::ceil(spp)) + 1;
             for (int col = 0; col < width; ++col) {
-                if (cancelled) return;
+                if (cancelled) break; // only when the view goes away
                 const auto a = static_cast<SamplePos>(viewStart + col * spp);
                 const std::size_t n = static_cast<std::size_t>(std::min<double>(std::ceil(spp), static_cast<double>(maxPerColumn)));
                 buf.resize(n + 1);
@@ -194,8 +199,11 @@ void TimeView::startRender() {
         QMetaObject::invokeMethod(
             self.data(),
             [self, d, generation] {
-                if (!self || generation != self->m_generation) return;
+                if (!self) return;
+                self->renderDone();
+                if (generation != self->m_generation) return;
                 self->m_data = d;
+                ++self->m_results;
                 self->update();
             },
             Qt::QueuedConnection);
@@ -261,7 +269,7 @@ void TimeView::paintEvent(QPaintEvent*) {
         }
     }
     // Traces
-    if (m_data && (!m_data->envelope || (m_data->viewStart == m_model->viewStart() && m_data->viewLength == m_model->viewLength()))) {
+    if (m_data) {
         const Data& d = *m_data;
         const QColor colors[2] = {c.trace, c.trace2};
         if (d.envelope) {
@@ -270,8 +278,11 @@ void TimeView::paintEvent(QPaintEvent*) {
                 p.setPen(QPen(col, 1.0));
                 const auto& mn = d.mn[static_cast<std::size_t>(t)];
                 const auto& mx = d.mx[static_cast<std::size_t>(t)];
+                // Columns are drawn where their samples are now (the window may have moved since the render).
+                const double colSamples = d.viewLength / static_cast<double>(std::max<std::size_t>(mn.size(), 1));
                 for (std::size_t i = 0; i < mn.size(); ++i) {
-                    const double x = r.left() + static_cast<double>(i) + 0.5;
+                    const double x = sampleToX(d.viewStart + (static_cast<double>(i) + 0.5) * colSamples);
+                    if (x < r.left() || x > r.right()) continue;
                     double y0 = valueToY(mx[i]), y1 = valueToY(mn[i]);
                     if (y1 - y0 < 1) y1 = y0 + 1;
                     p.drawLine(QPointF(x, y0), QPointF(x, y1));
@@ -377,6 +388,18 @@ void TimeView::wheelEvent(QWheelEvent* e) {
 
 void TimeView::leaveEvent(QEvent*) {
     m_model->clearCursor();
+}
+
+} // namespace sd
+
+namespace sd {
+
+void TimeView::renderDone() {
+    m_inFlight = false;
+    if (m_dirty) {
+        m_dirty = false;
+        scheduleRender();
+    }
 }
 
 } // namespace sd
