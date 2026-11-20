@@ -78,7 +78,6 @@ public:
 private:
     void stage2(const cf* in, std::size_t n, std::vector<cf>& out);
 
-    double m_fs;
     double m_outRate;
     double m_shift;
     double m_phase = 0.0;

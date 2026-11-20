@@ -65,7 +65,7 @@ public:
     std::size_t delay() const { return (m_taps.size() - 1) / 2; }
 
 private:
-    void emit(cf y, std::vector<cf>& out);
+    void pushOutput(cf y, std::vector<cf>& out);
     void processDirect(const cf* in, std::size_t n, std::vector<cf>& out);
     void processFft(const cf* in, std::size_t n, std::vector<cf>& out);
 

@@ -189,7 +189,7 @@ std::vector<cf> resampleVector(const std::vector<cf>& x, std::uint64_t up, std::
 namespace sd {
 
 ChannelExtractor::ChannelExtractor(double fs, double center, double bw, double outRate, double transition, double atten)
-    : m_fs(fs), m_shift(-center / fs) {
+    : m_shift(-center / fs) {
     bw = std::clamp(bw, fs * 1e-6, fs);
     outRate = std::max(outRate, bw * 1.0);
     if (transition <= 0) transition = 0.1 * bw;

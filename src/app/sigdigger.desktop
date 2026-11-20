@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SigDigger
+GenericName=Signal Analyzer
+Comment=IQ signal analyzer: spectrum, waterfall, filtering, blind modulation analysis and demodulation
+Exec=SigDigger %F
+Icon=sigdigger
+Terminal=false
+Categories=Development;Utility;HamRadio;

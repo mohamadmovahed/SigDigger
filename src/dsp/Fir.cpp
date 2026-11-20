@@ -177,7 +177,7 @@ FirFilter::FirFilter(std::vector<cf> taps, std::size_t decimation, bool compensa
 
 FirFilter::~FirFilter() = default;
 
-inline void FirFilter::emit(cf y, std::vector<cf>& out) {
+inline void FirFilter::pushOutput(cf y, std::vector<cf>& out) {
     if (m_skip > 0) {
         --m_skip;
         return;
@@ -209,7 +209,7 @@ void FirFilter::processDirect(const cf* in, std::size_t n, std::vector<cf>& out)
             re += a.real() * b.real() - a.imag() * b.imag();
             im += a.real() * b.imag() + a.imag() * b.real();
         }
-        emit(cf(re, im), out);
+        pushOutput(cf(re, im), out);
     }
     m_history.erase(m_history.begin(), m_history.begin() + static_cast<std::ptrdiff_t>(n));
 }
@@ -229,7 +229,7 @@ void FirFilter::processFft(const cf* in, std::size_t n, std::vector<cf>& out) {
         }
         m_fft->inverse(m_work.data(), m_work.data());
         for (std::size_t k = L - 1; k < nfft; ++k) {
-            emit(m_work[k] * scale, out);
+            pushOutput(m_work[k] * scale, out);
         }
         start += m_block;
     }
@@ -259,7 +259,7 @@ void FirFilter::flush(std::vector<cf>& out) {
         const std::size_t blocks = (target + m_block - 1) / m_block;
         const std::size_t total = blocks * m_block + (m_fft->size() - m_block) - m_osBuffer.size();
         z.assign(total, cf(0, 0));
-        // Count full-rate outputs by temporarily tracking them: emit() decimates, so compute how many decimated
+        // Count full-rate outputs by temporarily tracking them: pushOutput() decimates, so compute how many decimated
         // outputs correspond to `expectedFull` full-rate outputs, given the phase and skip state.
         std::size_t skip = m_skip;
         std::size_t phase = m_phase;

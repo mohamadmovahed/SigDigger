@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GUI tests (offscreen): open a signal, render the views, select, run tools and recipes.
+#define CATCH_CONFIG_RUNNER
+#include "gui/MainWindow.h"
+#include "gui/Recipe.h"
+#include "gui/SpectrogramView.h"
+#include "gui/SpectrumView.h"
+#include "gui/TimeView.h"
+#include "gui/ToolDialog.h"
+#include "gui/ToolRegistry.h"
+
+#include "core/SignalFile.h"
+#include "dsp/Demod.h"
+#include "dsp/Fir.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_session.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+
+#include <cmath>
+#include <random>
+
+using namespace sd;
+using Catch::Approx;
+
+namespace {
+
+/// QPSK at 8 samples/symbol on a +100 kHz carrier, 1 MS/s, plus a tone at -300 kHz and noise, written as cf32.
+QString writeTestSignal(const QString& dir) {
+    const auto c = makeConstellation(Modulation::QPSK);
+    std::mt19937 rng(4);
+    std::uniform_int_distribution<int> sym(0, 3);
+    std::normal_distribution<float> noise(0.0f, 0.02f);
+    std::vector<cf> up(40000 * 8, cf(0, 0));
+    for (std::size_t i = 0; i < 40000; ++i) up[i * 8] = c.points[static_cast<std::size_t>(sym(rng))];
+    std::vector<cf> x = filterVector(up, designRrc(0.35, 8, 10));
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const double a = kTwoPi * 0.1 * static_cast<double>(i);
+        const double b = -kTwoPi * 0.3 * static_cast<double>(i);
+        x[i] = x[i] * 2.0f * cf(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a))) +
+               0.3f * cf(static_cast<float>(std::cos(b)), static_cast<float>(std::sin(b))) + cf(noise(rng), noise(rng));
+    }
+    MemorySignal src(x);
+    const QString path = dir + "/test_1Msps.cf32";
+    std::string err;
+    exportSignal(src, 0, x.size(), {1e6, 0, true}, {}, path.toStdString(), ExportContainer::Raw, SampleFormat{SampleType::F32, true}, nullptr, &err);
+    return path;
+}
+
+bool waitIdle(MainWindow& w, int ms = 20000) {
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        SignalView* v = w.currentView();
+        if (!w.jobRunning() && (!v || (!v->spectrogram()->renderBusy() && !v->spectrum()->renderBusy() && !v->timeView()->renderBusy()))) {
+            // One more round for queued results.
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return true;
+        }
+    }
+    return false;
+}
+
+ParamValues defaults(const ITool& tool) {
+    ParamValues v;
+    for (const ParamDef& p : tool.params()) {
+        if (p.type == ParamDef::Type::Real) v.setReal(p.id, p.defaultReal);
+        else if (p.type == ParamDef::Type::Text || p.type == ParamDef::Type::SaveFile) v.setText(p.id, p.defaultText);
+        else v.set(p.id, p.defaultValue);
+    }
+    return v;
+}
+
+} // namespace
+
+TEST_CASE("open a raw file and render the views") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    REQUIRE(w.documentCount() == 1);
+    SignalModel* m = w.currentModel();
+    REQUIRE(m);
+    CHECK(m->sampleRate() == Approx(1e6)); // from the file name
+    CHECK(m->sampleCount() == 320000);
+    REQUIRE(waitIdle(w));
+    SignalView* v = w.currentView();
+    CHECK_FALSE(v->spectrogram()->image().isNull());
+    REQUIRE(v->spectrum()->psd());
+    // The spectrum peak is the QPSK signal near +100 kHz or the tone at -300 kHz.
+    const Psd& psd = *v->spectrum()->psd();
+    const auto k = static_cast<std::size_t>(std::max_element(psd.averageDb.begin(), psd.averageDb.end()) - psd.averageDb.begin());
+    const double f = psd.binFrequency(k, 1e6);
+    CHECK((std::abs(f - 1e5) < 80e3 || std::abs(f + 3e5) < 2e3));
+
+    // Zoom and waterfall layout.
+    m->zoomTime(0.1, 1000);
+    CHECK(m->viewLength() == Approx(32000));
+    v->setLayoutMode(SignalView::Layout::Waterfall);
+    REQUIRE(waitIdle(w));
+    CHECK(v->spectrogram()->image().height() > v->spectrogram()->image().width() / 4);
+    m->setTimeMode(TimeMode::Frequency);
+    REQUIRE(waitIdle(w));
+}
+
+TEST_CASE("select a band, extract the channel, estimate and demodulate, save the recipe") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    SignalModel* m = w.currentModel();
+    m->setBand(100e3 - 90e3, 100e3 + 90e3);
+    // Fill values come from the band.
+    const ITool* channel = w.tools().find("filter.channel");
+    REQUIRE(channel);
+    ToolInput probe{*m->source(), m->info(), 0, m->sampleCount(), true, m->bandLow(), m->bandHigh(), {}};
+    REQUIRE(fillValue(Fill::BandCenter, probe));
+    CHECK(*fillValue(Fill::BandCenter, probe) == Approx(100e3));
+    {
+        ToolDialog dialog(*channel, probe, 0, 0);
+        const ParamValues v = dialog.values();
+        CHECK(v.real("center") == Approx(100e3));
+        CHECK(v.real("bw") == Approx(180e3));
+    }
+    ParamValues cv = defaults(*channel);
+    cv.setReal("center", 100e3);
+    cv.setReal("bw", 180e3);
+    cv.setReal("oversample", 500e3 / 180e3);
+    REQUIRE(w.runToolWith(*channel, cv, false));
+    REQUIRE(w.waitForJob());
+    REQUIRE(w.documentCount() == 2);
+    CHECK(w.currentModel()->sampleRate() == Approx(500e3).epsilon(1e-6));
+
+    // Symbol rate estimate on the channel
+    const ITool* rate = w.tools().find("analysis.symbolrate");
+    REQUIRE(w.runToolWith(*rate, defaults(*rate), false));
+    REQUIRE(w.waitForJob());
+    const auto meas = w.currentMeasurements();
+    REQUIRE(meas.count("symbol_rate"));
+    CHECK(meas.at("symbol_rate") == Approx(125e3).epsilon(0.003));
+    CHECK(w.reportText().contains("Symbol rate candidates"));
+
+    // Demodulate QPSK: the rate is filled from the measurement.
+    const ITool* psk = w.tools().find("demod.psk");
+    ToolInput in2{*w.currentModel()->source(), w.currentModel()->info(), 0, w.currentModel()->sampleCount(), false, 0, 0, meas};
+    ToolDialog pskDialog(*psk, in2, 0, 0);
+    ParamValues pv = pskDialog.values();
+    CHECK(pv.real("rate") == Approx(125e3).epsilon(0.003));
+    pv.set("mod", 1);
+    REQUIRE(w.runToolWith(*psk, pv, false));
+    REQUIRE(w.waitForJob());
+    REQUIRE(w.documentCount() == 3);
+    REQUIRE(w.currentBits());
+    CHECK(w.currentBits()->size() > 70000);
+    CHECK(w.currentModel()->sampleRate() == Approx(125e3).epsilon(0.003));
+    CHECK(w.reportText().contains("EVM"));
+
+    // The tab's recipe has the three steps; run it again on the original signal.
+    const QJsonArray recipe = w.currentRecipe();
+    REQUIRE(recipe.size() == 3);
+    CHECK(describeRecipe(recipe).size() == 3);
+    QString err;
+    REQUIRE(saveRecipe(dir.path(), "qpsk chain", recipe, &err));
+    const auto list = listRecipes(dir.path());
+    REQUIRE(list.size() == 1);
+    const QJsonArray loaded = loadRecipe(list[0].second, &err);
+    REQUIRE(loaded.size() == 3);
+    w.setCurrentDocument(0);
+    REQUIRE(w.runRecipeSteps(loaded, "qpsk chain"));
+    REQUIRE(w.waitForJob());
+    REQUIRE(w.documentCount() == 4);
+    REQUIRE(w.currentBits());
+    CHECK(w.currentBits()->size() > 70000);
+
+    // Bits for BitDigger
+    const QString bits = dir.path() + "/out.bits";
+    REQUIRE(w.writeBits(bits, 64, &err));
+    CHECK(QFileInfo(bits).size() == static_cast<qint64>((w.currentBits()->size() + 7) / 8));
+    CHECK(QFileInfo::exists(bits + ".bitdigger"));
+}
+
+TEST_CASE("burst annotations and the example plugin") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    const ITool* bursts = w.tools().find("analysis.bursts");
+    REQUIRE(bursts);
+    ParamValues bv = defaults(*bursts);
+    bv.setReal("threshold", 3.0);
+    REQUIRE(w.runToolWith(*bursts, bv, false));
+    REQUIRE(w.waitForJob());
+    CHECK(w.reportText().contains("burst"));
+#ifdef SIGDIGGER_TEST_PLUGIN_DIR
+    ToolRegistry reg;
+    const QStringList msgs = reg.loadPlugins({QStringLiteral(SIGDIGGER_TEST_PLUGIN_DIR)});
+    INFO(msgs.join("\n").toStdString());
+    REQUIRE(reg.find("example.power"));
+#endif
+}
+
+int main(int argc, char* argv[]) {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName("SigDiggerTests");
+    QApplication::setApplicationName("SigDiggerTests");
+    QStandardPaths::setTestModeEnabled(true);
+    QSettings().clear();
+    return Catch::Session().run(argc, argv);
+}

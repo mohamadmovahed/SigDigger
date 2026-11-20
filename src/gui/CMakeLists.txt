@@ -1,0 +1,21 @@
+qt_add_library(sigdigger_gui STATIC
+    Theme.h Theme.cpp
+    ColorMap.h ColorMap.cpp
+    PlotUtil.h PlotUtil.cpp
+    BackgroundWorker.h BackgroundWorker.cpp
+    SignalModel.h SignalModel.cpp
+    SpectrogramView.h SpectrogramView.cpp
+    SpectrumView.h SpectrumView.cpp
+    TimeView.h TimeView.cpp
+    ConstellationView.h ConstellationView.cpp
+    SignalView.h SignalView.cpp
+    ToolRegistry.h ToolRegistry.cpp
+    ToolDialog.h ToolDialog.cpp
+    Recipe.h Recipe.cpp
+    OpenRawDialog.h OpenRawDialog.cpp
+    Panels.h Panels.cpp
+    MainWindow.h MainWindow.cpp
+)
+target_include_directories(sigdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(sigdigger_gui PUBLIC sigdigger_core sigdigger_dsp sigdigger_tools Qt6::Widgets)
+target_compile_definitions(sigdigger_gui PRIVATE SIGDIGGER_VERSION="${PROJECT_VERSION}")

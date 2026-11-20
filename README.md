@@ -1,0 +1,185 @@
+# SigDigger
+
+IQ signal analyzer for Linux and Windows: look at a recording in the spectrum, waterfall, spectrogram and time
+views, cut out and clean up the signal you want, estimate its symbol rate and modulation blindly, demodulate it
+and hand the bits to [BitDigger](https://github.com/mohamadmovahed/BitDigger) for bit-level analysis.
+
+SigDigger is BitDigger's companion for the signal side and is built the same way: C++20, Qt 6 Widgets, files of
+any size memory-mapped, every tool runs in the background and opens its output as a new tab, and the chain of
+tools that made a tab can be saved as a **recipe** (a flow) and replayed on other recordings.
+
+![SigDigger: a QPSK channel extracted from a recording, its modulation estimated and demodulated](docs/images/sigdigger-dark.png)
+
+## Features
+
+### Input
+- **Raw IQ files** of any size (memory-mapped, 64-bit offsets): complex or real samples as float 32/64,
+  int 32/24/16/8, unsigned 8/16 (RTL-SDR `cu8`), little or big endian, I/Q or Q/I order, header bytes to skip.
+- The format, sample rate and center frequency are guessed from the extension (`.cf32`, `.cfile`, `.cs16`,
+  `.cs8`, `.cu8`, ...) and the name (`433.92MHz`, `2.4Msps`, gqrx's `gqrx_<date>_<time>_<freq>_<rate>_fc.raw`);
+  a dialog confirms them, and the choice is remembered in `<file>.sigdigger`.
+- **SigMF** recordings (`.sigmf-meta` + `.sigmf-data`): datatype, sample rate, center frequency and
+  annotations.
+- **WAV** files: one channel = real, two channels = I/Q (PCM 8/16/24/32-bit, float 32/64, RF64), center
+  frequency from the SDR# / HDSDR `auxi` chunk.
+- Live capture from SDR devices is planned (see [docs/PLAN.md](docs/PLAN.md)).
+
+### Views
+All views of a tab share one time range, frequency range, selection and cursor:
+
+- **Spectrum**: Welch average and max hold of the selection (or of the visible range), peak marker, frequency
+  axis in RF when the center frequency is known.
+- **Spectrogram** (time to the right) or **waterfall** (time downwards, `Ctrl+1` / `Ctrl+2`): rendered in the
+  background for the visible part only, so a 100 GB recording scrolls and zooms like a small one. FFT size
+  64-65536, seven windows, six color maps, automatic or manual color scale.
+- **Time plot**: I and Q, magnitude, phase or instantaneous frequency; min/max envelope when zoomed out, samples
+  when zoomed in.
+- **Constellation**: the selected samples (every N-th from an offset, to look at the symbol instants) or the
+  symbols a demodulator recovered.
+- **Measurements**: cursor time and frequency, selection duration, band edges, center and width, and **period
+  cursors**: the selection is divided into N parts; stretch it until the lines fall on symbol boundaries and read
+  the symbol rate.
+- **Annotations**: from SigMF, from burst detection or added by hand; shown as boxes in the spectrogram.
+
+Mouse: drag = select a time range; **Shift+drag** = select time and frequency (box); **Ctrl+drag**, or drag in the
+spectrum = select a frequency band; wheel = zoom time; Ctrl+wheel = zoom frequency; Shift+wheel = scroll;
+middle drag = pan; double click = clear; right click = tools for the selection.
+
+![Waterfall layout](docs/images/waterfall.png)
+
+### Tools
+Every tool works on the whole signal or the selection. Settings that depend on the signal are filled in from
+the selection (band center / width / edges) or from earlier measurements (symbol rate, carrier).
+
+| Menu | Tools |
+|---|---|
+| Edit | Crop, Frequency Shift (keeps RF frequencies right), Gain / Normalize, Remove DC, Spectral Inversion, Real to Complex (Hilbert, optional fs/4 shift), Complex to Real (I, Q, magnitude, phase, frequency) |
+| Filter | Low-pass, High-pass, Band-pass, Band-stop (FIR, Kaiser design, linear phase, FFT convolution for long filters), **Extract Channel** (shift + filter + decimate in stages + exact output rate), Matched Filter (RRC, RC, Gaussian, rectangular), Moving Average |
+| Resample | Resample to any rate (polyphase, exact for integer rates), Decimate, Interpolate, Resample to N Samples per Symbol |
+| Analysis | Signal Parameters (power, PAPR, DC, IQ imbalance, occupied bandwidth, SNR), **Estimate Symbol Rate**, **Estimate Modulation**, Carrier Analysis (M-th power lines), Detect Bursts |
+| Demodulation | AM, FM (with de-emphasis), **PSK / QAM** (BPSK, QPSK, 8PSK, 16/32/64QAM, 2/4-ASK, OOK; RRC matched filter, Gardner timing, decision-directed carrier loop, Gray or differential decoding), **FSK** (2 / 4 tones), **ASK / OOK** |
+
+### Blind analysis
+- **Symbol rate**: spectral lines of features that are cyclostationary at the symbol rate - the squared
+  envelope (PSK / QAM with pulse shaping), the squared sample difference (unshaped PSK), the squared change of the
+  instantaneous frequency (FSK) and the envelope (ASK). Lines are found against the local median of the averaged
+  spectrum, interpolated, merged across features, and the fundamental of a harmonic series is preferred.
+- **Carrier**: lines in the spectrum of x^1, x^2, x^4 and x^8 show an unsuppressed carrier, BPSK, QPSK / QAM and
+  8PSK carriers.
+- **Modulation**: combines the spectrum (bandwidth, SNR), envelope variation, frequency levels, M-th power lines,
+  symbol rate and - after matched filtering, timing recovery and carrier removal - the constellation (amplitude
+  rings, phase clusters, fourth-order cumulants) into a ranked list: CW, AM, FM, OOK/ASK, 2-FSK, 4-FSK, MSK/GMSK,
+  BPSK, 4-ASK, QPSK, 8PSK, 16QAM, 64QAM, OFDM / noise-like. The report lists every measured feature, so a
+  doubtful decision can be checked. It is a heuristic: select one signal in time and frequency, with enough
+  symbols, for a good result.
+
+![A demodulated QPSK signal: one sample per symbol, the constellation and the report](docs/images/symbols.png)
+
+### Flows: tabs and recipes
+- A tool's output opens as a new tab (a signal at its own sample rate and center frequency), on which more tools
+  can run: e.g. *Extract Channel -> Estimate Modulation -> PSK Demodulator*.
+- Each tab remembers the chain of tools and settings that made it (analysis steps included). **Tools > Recipes >
+  Save Recipe of This Tab** stores it as a named JSON recipe; **Run** replays it on any other recording in one
+  step. Recipes are `.sigdigger-recipe` files in the recipes folder (Tools > Recipes > Open Recipes Folder).
+
+### To BitDigger
+Demodulators give bits along with the symbol tab. **File > Open Bits in BitDigger** (`Ctrl+B`) writes them to a
+file (8 bits per byte, MSB first) with a `.bitdigger` view file that sets the row width, and starts BitDigger on
+it (found next to SigDigger, on the `PATH`, in the usual install folders, or located once by hand).
+**File > Save Bits As** writes the same files anywhere. In BitDigger, *Resolve BPSK / QPSK Phase Ambiguity*,
+*Sync Word Search*, descramblers and decoders take over.
+
+### Export
+**File > Save Signal As** writes the whole signal or the selection as SigMF (with annotations), WAV (with the
+center frequency in an `auxi` chunk) or raw samples, in any sample format.
+
+## Building
+
+Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
+Catch2 v3 is used if installed, otherwise downloaded automatically. There are no other dependencies (the FFT,
+filters and resamplers are part of SigDigger).
+
+### Linux (Ubuntu 24.04)
+
+```sh
+sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
+./build/release/src/app/SigDigger [files]
+```
+
+`-DSIGDIGGER_BUILD_GUI=OFF` builds only the core, DSP and tool libraries and their tests (no Qt needed).
+
+### Windows
+
+Install Visual Studio 2022 (C++ workload) and Qt 6.8 for MSVC 2022 64-bit, then from a
+*x64 Native Tools Command Prompt*:
+
+```bat
+set CMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
+build\release\src\app\SigDigger.exe
+```
+
+`cpack --config build/release/CPackConfig.cmake` creates the installer and a ZIP with the Qt runtime included.
+CI builds both on every push (Actions -> CI -> artifact *SigDigger-windows*) and publishes them as a GitHub
+Release for version tags.
+
+## Writing a plugin
+
+A plugin is a shared library with two exported functions (see `src/plugin_api/SigDiggerPlugin.h`); SigDigger
+builds the settings dialog from the tool's parameters:
+
+```cpp
+#include "plugin_api/SigDiggerPlugin.h"
+
+class ConjugateTool : public sd::ITool {
+public:
+    sd::ToolInfo info() const override {
+        return {"my.conjugate", "Conjugate", "My Tools", "Mirrors the spectrum."};
+    }
+    std::vector<sd::ParamDef> params() const override { return {}; }
+    void run(const sd::ToolInput& in, const sd::ParamValues&, sd::ToolOutput& out, sd::JobControl& control) const override {
+        control.setTotal(in.length());
+        sd::BlockReader reader(in.source, in.begin, in.end);
+        while (!reader.atEnd() && !control.cancelled()) {
+            std::vector<sd::cf> block = reader.next();
+            for (sd::cf& s : block) s = std::conj(s);
+            out.samples.write(block);
+            control.advance(block.size());
+        }
+    }
+};
+
+SD_PLUGIN_EXPORT int sigdigger_plugin_api_version() { return sd::kPluginApiVersion; }
+SD_PLUGIN_EXPORT void sigdigger_register_tools(sd::ToolSink& sink) { sink.add(std::make_unique<ConjugateTool>()); }
+```
+
+Parameters can be integers, real numbers with units (typed as `2.4M`, `12.5k`) that fill themselves from the
+selected band or the measured symbol rate (`sd::Fill`), check boxes, choices, text and file names. A tool can
+output samples (with a new sample rate / center frequency), bits, annotations on the input, measurements and
+constellation points. Build it like `plugins/example` (a CMake `MODULE` library linked to
+`sigdigger_plugin_api`) with the same compiler as SigDigger and copy it into the `plugins` folder next to the
+executable (or a folder in `SIGDIGGER_PLUGIN_PATH`). **Tools > Plugins** lists what was loaded.
+
+## Layout
+
+```
+src/core        Qt-free core: memory-mapped files, sample formats, signal sources, SigMF / WAV, JSON, units
+src/dsp         FFT, windows, FIR design and filtering, resampler, channel extractor, PSD, blind analysis,
+                demodulator building blocks
+src/plugin_api  Tool / plugin interface (header)
+src/tools       Built-in tools (edit, filter, resample, analysis, demodulation)
+src/gui         Qt Widgets UI: views, panels, tool dialogs, recipes, main window
+src/app         Executable entry point
+plugins/example Example external plugin (Raise to Power N)
+tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools) and offscreen GUI tests
+docs            Project plan and screenshots
+```
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
