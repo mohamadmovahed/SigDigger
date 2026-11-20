@@ -36,6 +36,9 @@ public:
     const QImage& image() const { return m_image; }
     /// Samples per pixel column along the time axis (playback steps are rounded to it).
     double columnSamples() const { return m_model->viewLength() / std::max(1, timeLength()); }
+    /// Renders the view as it will be when its window starts at `viewStart` (playback draws ahead): when the model
+    /// moves there, the finished picture is shown at once.
+    void prefetch(double viewStart);
     /// Columns the last render copied from the one before (tests).
     int lastReusedColumns() const { return m_rendered ? m_rendered->reused : 0; }
 
@@ -66,10 +69,14 @@ private:
         double sampleRate = 0;
         const SignalSource* source = nullptr;
         int reused = 0; // columns copied from the previous render (playback / scrolling)
+        bool prefetch = false;
+        Qt::Orientation orientation = Qt::Horizontal;
     };
 
     void scheduleRender();
     void startRender();
+    void launch(double viewStart, bool prefetch);
+    bool usePrefetched();
     void onRendered(std::shared_ptr<Rendered> r);
     void recolor();
 
@@ -87,6 +94,9 @@ private:
     Qt::Orientation m_orientation = Qt::Horizontal;
     std::unique_ptr<BackgroundWorker> m_worker;
     std::shared_ptr<Rendered> m_rendered;
+    std::shared_ptr<Rendered> m_prefetched;
+    bool m_prefetchWanted = false;
+    double m_prefetchStart = 0.0;
     QImage m_image;
     bool m_pending = false;
     int m_generation = 0;

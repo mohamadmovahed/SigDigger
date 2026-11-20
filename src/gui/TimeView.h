@@ -23,6 +23,10 @@ public:
     QRect plotRect() const;
     /// Renders shown so far (tests).
     int resultCount() const { return m_results; }
+    /// Renders the plot for a window starting at `viewStart` ahead of time (see SpectrogramView::prefetch).
+    void prefetch(double viewStart);
+    /// Envelope columns the last render copied from the one before (tests).
+    int lastReusedColumns() const { return m_data ? m_data->reused : 0; }
     bool renderBusy() const { return m_pending || m_inFlight || m_worker->busy(); }
 
 signals:
@@ -50,10 +54,17 @@ private:
         std::vector<std::vector<float>> v;      // samples: [trace][i]
         SamplePos first = 0;            // samples: index of v[..][0]
         float lo = -1, hi = 1;
+        const SignalSource* source = nullptr;
+        double sampleRate = 0;
+        int reused = 0;                 // envelope columns copied from the previous render
+        bool prefetch = false;
+        int width = 0;
     };
 
     void scheduleRender();
     void startRender();
+    void launch(double viewStart, bool prefetch);
+    bool usePrefetched();
     double xToSample(double x) const;
     double sampleToX(double s) const;
     double valueToY(double v) const;
@@ -61,6 +72,9 @@ private:
     SignalModel* m_model;
     std::unique_ptr<BackgroundWorker> m_worker;
     std::shared_ptr<Data> m_data;
+    std::shared_ptr<Data> m_prefetched;
+    bool m_prefetchWanted = false;
+    double m_prefetchStart = 0.0;
     bool m_pending = false;
     int m_generation = 0;
     // One render at a time: while one runs, new requests only mark the view dirty; when the result arrives it is

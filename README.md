@@ -50,8 +50,10 @@ All views of a tab share one time range, frequency range, selection and cursor:
 **Playback** (Play menu and the second toolbar): the views show a time window of a chosen length (`Window`,
 e.g. `100m` for 100 ms) and **Play** (`Space`) moves it through the recording at a chosen speed, given as a
 multiple of real time (`0.01x` ... `1000x`, or any value typed in), optionally in a loop. `Page Up` / `Page Down`
-step one window back / forward, `Home` goes to the start. While playing, the spectrogram only computes the
-columns that scroll in. Tools can run on the visible window only (*Visible window* in every tool dialog).
+step one window back / forward, `Home` goes to the start. While playing, the spectrogram and time plot draw the
+next step ahead (only the columns that scroll in, the spectrogram on all cores) and the window moves when that
+picture is ready, so the views never show undrawn parts. When a recording is too fast to draw in real time (e.g.
+hundreds of MS/s), playback runs as fast as the views can draw and the toolbar shows the speed reached. Tools can run on the visible window only (*Visible window* in every tool dialog).
 
 Mouse: drag = select a time range; **Shift+drag** = select time and frequency (box); **Ctrl+drag**, or drag in the
 spectrum = select a frequency band; wheel = zoom time; Ctrl+wheel = zoom frequency; Shift+wheel = scroll;

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace sd {
 
@@ -98,6 +99,7 @@ bool SpectrogramView::inFreqAxis(const QPointF& p) const {
 }
 
 void SpectrogramView::scheduleRender() {
+    if (usePrefetched()) return;
     if (m_pending) return;
     m_pending = true;
     QTimer::singleShot(0, this, &SpectrogramView::startRender);
@@ -112,12 +114,42 @@ void SpectrogramView::startRender() {
         m_dirty = true;
         return;
     }
+    launch(m_model->viewStart(), false);
+}
+
+void SpectrogramView::prefetch(double viewStart) {
+    if (!m_model->source() || !isVisible()) return;
+    if (m_inFlight) {
+        m_prefetchWanted = true;
+        m_prefetchStart = viewStart;
+        return;
+    }
+    launch(viewStart, true);
+}
+
+bool SpectrogramView::usePrefetched() {
+    if (!m_prefetched) return false;
+    const Rendered& r = *m_prefetched;
+    const bool match = r.source == m_model->source().get() && r.orientation == m_orientation && r.nTime == std::clamp(timeLength(), 1, 4096) &&
+                       r.nFreq == std::clamp(freqLength(), 1, 4096) && r.fftSize == m_model->fftSize() && r.window == m_model->window() &&
+                       r.sampleRate == m_model->sampleRate() && r.viewLength == m_model->viewLength() && r.freqLow == m_model->freqLow() &&
+                       r.freqHigh == m_model->freqHigh() &&
+                       std::abs(r.viewStart - m_model->viewStart()) < 1e-3 * r.viewLength / std::max(1, r.nTime);
+    if (!match) return false;
+    std::shared_ptr<Rendered> ready = std::move(m_prefetched);
+    m_prefetched.reset();
+    ready->prefetch = false;
+    onRendered(ready); // shown at once, no undrawn part
+    return true;
+}
+
+void SpectrogramView::launch(double viewStartIn, bool prefetch) {
     m_inFlight = true;
     const int nTime = std::clamp(timeLength(), 1, 4096);
     const int nFreq = std::clamp(freqLength(), 1, 4096);
     auto src = m_model->source();
     const double fs = m_model->sampleRate();
-    const double viewStart = m_model->viewStart();
+    const double viewStart = viewStartIn;
     const double viewLength = m_model->viewLength();
     const double fLow = m_model->freqLow();
     const double fHigh = m_model->freqHigh();
@@ -126,10 +158,13 @@ void SpectrogramView::startRender() {
     const int generation = ++m_generation;
     QPointer<SpectrogramView> self(this);
     const std::shared_ptr<const Rendered> prev = m_rendered;
+    const Qt::Orientation orientation = m_orientation;
     m_worker->request([=](const std::atomic<bool>& cancelled) {
         auto out = std::make_shared<Rendered>();
         out->fftSize = fft;
         out->window = window;
+        out->prefetch = prefetch;
+        out->orientation = orientation;
         out->sampleRate = fs;
         out->source = src.get();
         out->nTime = nTime;
@@ -139,10 +174,7 @@ void SpectrogramView::startRender() {
         out->freqLow = fLow;
         out->freqHigh = fHigh;
         out->db.assign(static_cast<std::size_t>(nTime) * static_cast<std::size_t>(nFreq), -200.0f);
-        SpectrumFrame frame(fft, window);
         const std::uint64_t count = src->sampleCount();
-        std::vector<cf> buf(fft);
-        std::vector<float> acc(fft);
         const double spc = viewLength / nTime; // samples per column
         const int K = static_cast<int>(std::clamp(std::floor(spc / static_cast<double>(fft)), 1.0, 8.0));
         // When the view only moved by whole columns (playback, scrolling), copy the columns already computed.
@@ -167,47 +199,64 @@ void SpectrogramView::startRender() {
             b1[static_cast<std::size_t>(r)] = static_cast<int>(std::floor(f1 / binHz - 0.5 + static_cast<double>(fft / 2)));
             bc[static_cast<std::size_t>(r)] = ((f0 + f1) / 2.0) / binHz + static_cast<double>(fft / 2);
         }
-        for (int t = 0; t < nTime; ++t) {
-            if (cancelled) break; // only when the view goes away
-            if (reuse && t + shift >= 0 && t + shift < nTime) {
-                const auto from = static_cast<std::size_t>(t + shift) * static_cast<std::size_t>(nFreq);
-                std::copy(prev->db.begin() + static_cast<std::ptrdiff_t>(from),
-                          prev->db.begin() + static_cast<std::ptrdiff_t>(from + static_cast<std::size_t>(nFreq)),
-                          out->db.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(t) * static_cast<std::size_t>(nFreq)));
-                ++out->reused;
-                continue;
-            }
-            std::fill(acc.begin(), acc.end(), 0.0f);
-            const double colStart = viewStart + t * spc;
-            for (int k = 0; k < K; ++k) {
-                const double center = colStart + (k + 0.5) * spc / K;
-                double pos = center - static_cast<double>(fft) / 2.0;
-                // Frames near the ends are moved inside the signal (zero padding would smear a wideband edge).
-                pos = std::clamp(pos, 0.0, std::max(0.0, static_cast<double>(count) - static_cast<double>(fft)));
-                const std::size_t got = src->read(static_cast<SamplePos>(pos), buf.data(), fft);
-                frame.accumulatePower(buf.data(), got, acc.data());
-            }
-            float* col = out->db.data() + static_cast<std::size_t>(t) * static_cast<std::size_t>(nFreq);
-            const float inv = 1.0f / static_cast<float>(K);
-            for (int r = 0; r < nFreq; ++r) {
-                const int a = std::max(b0[static_cast<std::size_t>(r)], 0);
-                const int b = std::min(b1[static_cast<std::size_t>(r)], static_cast<int>(fft) - 1);
-                float v;
-                if (a <= b) {
-                    float m = 0.0f;
-                    for (int i = a; i <= b; ++i) m = std::max(m, acc[static_cast<std::size_t>(i)]);
-                    v = m;
-                } else {
-                    // Zoomed in beyond the FFT resolution: linear interpolation between bins.
-                    const double x = std::clamp(bc[static_cast<std::size_t>(r)] - 0.5, 0.0, static_cast<double>(fft - 1));
-                    const auto i0 = static_cast<std::size_t>(std::floor(x));
-                    const std::size_t i1 = std::min(i0 + 1, fft - 1);
-                    const auto u = static_cast<float>(x - static_cast<double>(i0));
-                    v = acc[i0] * (1 - u) + acc[i1] * u;
+        // Columns are independent: split them over the cores (each thread has its own FFT and buffers).
+        auto columns = [&](int t0, int t1, int& reused) {
+            SpectrumFrame frame(fft, window);
+            std::vector<cf> buf(fft);
+            std::vector<float> acc(fft);
+            for (int t = t0; t < t1; ++t) {
+                if (cancelled) break; // only when the view goes away
+                if (reuse && t + shift >= 0 && t + shift < nTime) {
+                    const auto from = static_cast<std::size_t>(t + shift) * static_cast<std::size_t>(nFreq);
+                    std::copy(prev->db.begin() + static_cast<std::ptrdiff_t>(from),
+                              prev->db.begin() + static_cast<std::ptrdiff_t>(from + static_cast<std::size_t>(nFreq)),
+                              out->db.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(t) * static_cast<std::size_t>(nFreq)));
+                    ++reused;
+                    continue;
                 }
-                col[r] = toDb(v * inv);
+                std::fill(acc.begin(), acc.end(), 0.0f);
+                const double colStart = viewStart + t * spc;
+                for (int k = 0; k < K; ++k) {
+                    const double center = colStart + (k + 0.5) * spc / K;
+                    double pos = center - static_cast<double>(fft) / 2.0;
+                    // Frames near the ends are moved inside the signal (zero padding would smear a wideband edge).
+                    pos = std::clamp(pos, 0.0, std::max(0.0, static_cast<double>(count) - static_cast<double>(fft)));
+                    const std::size_t got = src->read(static_cast<SamplePos>(pos), buf.data(), fft);
+                    frame.accumulatePower(buf.data(), got, acc.data());
+                }
+                float* col = out->db.data() + static_cast<std::size_t>(t) * static_cast<std::size_t>(nFreq);
+                const float inv = 1.0f / static_cast<float>(K);
+                for (int r = 0; r < nFreq; ++r) {
+                    const int a = std::max(b0[static_cast<std::size_t>(r)], 0);
+                    const int b = std::min(b1[static_cast<std::size_t>(r)], static_cast<int>(fft) - 1);
+                    float v;
+                    if (a <= b) {
+                        float m = 0.0f;
+                        for (int i = a; i <= b; ++i) m = std::max(m, acc[static_cast<std::size_t>(i)]);
+                        v = m;
+                    } else {
+                        // Zoomed in beyond the FFT resolution: linear interpolation between bins.
+                        const double x = std::clamp(bc[static_cast<std::size_t>(r)] - 0.5, 0.0, static_cast<double>(fft - 1));
+                        const auto i0 = static_cast<std::size_t>(std::floor(x));
+                        const std::size_t i1 = std::min(i0 + 1, fft - 1);
+                        const auto u = static_cast<float>(x - static_cast<double>(i0));
+                        v = acc[i0] * (1 - u) + acc[i1] * u;
+                    }
+                    col[r] = toDb(v * inv);
+                }
             }
+        };
+        const int threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 8);
+        const int toCompute = reuse ? std::min(nTime, static_cast<int>(std::abs(shift))) : nTime;
+        const int workers = toCompute >= 64 ? threads : 1;
+        std::vector<int> reusedBy(static_cast<std::size_t>(workers), 0);
+        std::vector<std::thread> pool;
+        for (int i = 1; i < workers; ++i) {
+            pool.emplace_back(columns, nTime * i / workers, nTime * (i + 1) / workers, std::ref(reusedBy[static_cast<std::size_t>(i)]));
         }
+        columns(0, nTime / workers, reusedBy[0]);
+        for (std::thread& th : pool) th.join();
+        for (int r : reusedBy) out->reused += r;
         // Levels: noise near the 10th percentile, top at the strongest pixel.
         std::vector<float> sample;
         const std::size_t stride = std::max<std::size_t>(1, out->db.size() / 20000);
@@ -221,8 +270,11 @@ void SpectrogramView::startRender() {
             self.data(),
             [self, out, generation] {
                 if (!self) return;
+                if (generation == self->m_generation) {
+                    if (out->prefetch) self->m_prefetched = out;
+                    else self->onRendered(out);
+                }
                 self->renderDone();
-                if (generation == self->m_generation) self->onRendered(out);
             },
             Qt::QueuedConnection);
     });
@@ -554,6 +606,9 @@ void SpectrogramView::renderDone() {
     if (m_dirty) {
         m_dirty = false;
         scheduleRender();
+    } else if (m_prefetchWanted) {
+        m_prefetchWanted = false;
+        prefetch(m_prefetchStart);
     }
 }
 

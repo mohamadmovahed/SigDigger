@@ -4,6 +4,7 @@
 #include "gui/MainWindow.h"
 #include "gui/OpenRawDialog.h"
 #include "gui/Panels.h"
+#include "gui/PlotUtil.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -410,6 +411,57 @@ TEST_CASE("the sample rate and center frequency can be edited and are remembered
     REQUIRE(w2.openFile(base + ".sigmf-meta"));
     CHECK(w2.currentModel()->sampleRate() == Approx(64000.0));
     CHECK(w2.currentModel()->info().centerFrequency == Approx(433.92e6));
+}
+
+namespace {
+/// Fraction of pixel columns in the right 30 % of a plot that are only background (not drawn).
+double undrawnColumns(QWidget* w, const QRect& r) {
+    const QImage img = w->grab().toImage();
+    const QColor bg = plotColors().background;
+    int bad = 0, all = 0;
+    for (int x = r.left() + r.width() * 7 / 10; x < r.right() - 2; x += 3) {
+        int column = 0, rows = 0;
+        for (int y = r.top() + 2; y < r.bottom() - 2; y += 3, ++rows) column += QColor(img.pixel(x, y)) == bg;
+        bad += column > rows * 9 / 10;
+        ++all;
+    }
+    return all ? static_cast<double>(bad) / all : 0.0;
+}
+} // namespace
+
+TEST_CASE("playback never shows undrawn parts of the spectrogram or time plot") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    SignalModel* m = w.currentModel();
+    m->setFftSize(65536); // a slow spectrogram: it cannot follow the requested speed
+    PlaybackController* p = w.playback();
+    p->setWindowSeconds(0.04);
+    REQUIRE(waitIdle(w));
+    SignalView* v = w.currentView();
+    p->setSpeed(0.2);
+    p->play();
+    QElapsedTimer t;
+    t.start();
+    double worst = 0.0;
+    int frames = 0;
+    while (t.elapsed() < 1200 && p->isPlaying()) {
+        QElapsedTimer s;
+        s.start();
+        while (s.elapsed() < 80) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        worst = std::max({worst, undrawnColumns(v->spectrogram(), v->spectrogram()->plotRect()),
+                          undrawnColumns(v->timeView(), v->timeView()->plotRect())});
+        ++frames;
+    }
+    const double moved = m->viewStart();
+    p->pause();
+    CHECK(frames >= 8);
+    CHECK(worst == 0.0);
+    CHECK(moved > 0.0); // it did move (as fast as the views could draw)
+    REQUIRE(waitIdle(w));
 }
 
 int main(int argc, char* argv[]) {

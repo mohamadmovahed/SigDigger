@@ -65,6 +65,7 @@ double TimeView::valueToY(double v) const {
 }
 
 void TimeView::scheduleRender() {
+    if (usePrefetched()) return;
     if (m_pending) return;
     m_pending = true;
     QTimer::singleShot(0, this, &TimeView::startRender);
@@ -85,17 +86,52 @@ void TimeView::startRender() {
         m_dirty = true;
         return;
     }
+    launch(m_model->viewStart(), false);
+}
+
+void TimeView::prefetch(double viewStart) {
+    if (!m_model->source() || !isVisible()) return;
+    if (m_inFlight) {
+        m_prefetchWanted = true;
+        m_prefetchStart = viewStart;
+        return;
+    }
+    launch(viewStart, true);
+}
+
+bool TimeView::usePrefetched() {
+    if (!m_prefetched) return false;
+    const Data& d = *m_prefetched;
+    const int width = std::max(1, plotRect().width());
+    const bool match = d.source == m_model->source().get() && d.mode == m_model->timeMode() && d.sampleRate == m_model->sampleRate() &&
+                       d.viewLength == m_model->viewLength() && d.width == width &&
+                       std::abs(d.viewStart - m_model->viewStart()) < 1e-3 * d.viewLength / width;
+    if (!match) return false;
+    m_data = std::move(m_prefetched);
+    m_prefetched.reset();
+    m_data->prefetch = false;
+    ++m_results;
+    update();
+    return true;
+}
+
+void TimeView::launch(double viewStartIn, bool prefetch) {
     m_inFlight = true;
     auto src = m_model->source();
     const TimeMode mode = m_model->timeMode();
     const double fs = m_model->sampleRate();
-    const double viewStart = m_model->viewStart();
+    const double viewStart = viewStartIn;
     const double viewLength = m_model->viewLength();
     const int width = std::max(1, plotRect().width());
     const int generation = ++m_generation;
     QPointer<TimeView> self(this);
+    const std::shared_ptr<const Data> prev = m_data;
     m_worker->request([=](const std::atomic<bool>& cancelled) {
         auto d = std::make_shared<Data>();
+        d->source = src.get();
+        d->sampleRate = fs;
+        d->prefetch = prefetch;
+        d->width = width;
         d->mode = mode;
         d->traces = traceCount(mode);
         d->viewStart = viewStart;
@@ -142,8 +178,30 @@ void TimeView::startRender() {
             d->mn.assign(static_cast<std::size_t>(d->traces), std::vector<float>(static_cast<std::size_t>(width), 0.0f));
             d->mx.assign(static_cast<std::size_t>(d->traces), std::vector<float>(static_cast<std::size_t>(width), 0.0f));
             const std::size_t maxPerColumn = viewLength > 16e6 ? 4096 : static_cast<std::size_t>(std::ceil(spp)) + 1;
+            // When the view only moved by whole columns (playback, scrolling), copy the columns already computed.
+            long shift = 0;
+            bool reuse = prev && prev->envelope && prev->source == src.get() && prev->mode == mode && prev->sampleRate == fs &&
+                         prev->viewLength == viewLength && !prev->mn.empty() && static_cast<int>(prev->mn[0].size()) == width;
+            if (reuse) {
+                const double sh = (viewStart - prev->viewStart) / spp;
+                shift = std::lround(sh);
+                reuse = std::abs(sh - static_cast<double>(shift)) < 1e-3 && std::abs(shift) < width;
+            }
             for (int col = 0; col < width; ++col) {
                 if (cancelled) break; // only when the view goes away
+                if (reuse && col + shift >= 0 && col + shift < width) {
+                    const auto from = static_cast<std::size_t>(col + shift);
+                    for (int t = 0; t < d->traces; ++t) {
+                        const float mn = prev->mn[static_cast<std::size_t>(t)][from];
+                        const float mx = prev->mx[static_cast<std::size_t>(t)][from];
+                        d->mn[static_cast<std::size_t>(t)][static_cast<std::size_t>(col)] = mn;
+                        d->mx[static_cast<std::size_t>(t)][static_cast<std::size_t>(col)] = mx;
+                        lo = std::min(lo, mn);
+                        hi = std::max(hi, mx);
+                    }
+                    ++d->reused;
+                    continue;
+                }
                 const auto a = static_cast<SamplePos>(viewStart + col * spp);
                 const std::size_t n = static_cast<std::size_t>(std::min<double>(std::ceil(spp), static_cast<double>(maxPerColumn)));
                 buf.resize(n + 1);
@@ -200,11 +258,16 @@ void TimeView::startRender() {
             self.data(),
             [self, d, generation] {
                 if (!self) return;
+                if (generation == self->m_generation) {
+                    if (d->prefetch) {
+                        self->m_prefetched = d;
+                    } else {
+                        self->m_data = d;
+                        ++self->m_results;
+                        self->update();
+                    }
+                }
                 self->renderDone();
-                if (generation != self->m_generation) return;
-                self->m_data = d;
-                ++self->m_results;
-                self->update();
             },
             Qt::QueuedConnection);
     });
@@ -399,6 +462,9 @@ void TimeView::renderDone() {
     if (m_dirty) {
         m_dirty = false;
         scheduleRender();
+    } else if (m_prefetchWanted) {
+        m_prefetchWanted = false;
+        prefetch(m_prefetchStart);
     }
 }
 

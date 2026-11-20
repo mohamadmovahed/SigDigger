@@ -153,6 +153,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
         SignalView* v = currentView();
         return v ? v->spectrogram()->columnSamples() : 0.0;
     });
+    m_playback->setPrefetch([this](double start) {
+        if (SignalView* v = currentView()) {
+            v->spectrogram()->prefetch(start);
+            v->timeView()->prefetch(start);
+        }
+    });
+    m_playback->setBusyCheck([this] {
+        SignalView* v = currentView();
+        return v && (v->spectrogram()->renderBusy() || v->spectrum()->renderBusy() || v->timeView()->renderBusy());
+    });
     createActions();
     createMenus();
     createToolBar();
@@ -589,6 +599,7 @@ void MainWindow::createPlaybackBar() {
     };
     connect(m_speedCombo, &QComboBox::currentTextChanged, this, applySpeed);
     connect(m_loopCheck, &QCheckBox::toggled, this, [this](bool on) { m_playback->setLoop(on); });
+    connect(m_playback, &PlaybackController::actualSpeedChanged, this, &MainWindow::syncPlaybackBar);
     const double speed = QSettings().value("play/speed", 1.0).toDouble();
     m_speedCombo->setCurrentText(QString::number(speed, 'g', 6) + QLatin1Char('x'));
     applySpeed();
@@ -605,10 +616,14 @@ void MainWindow::syncPlaybackBar() {
     if (!m_windowEdit->hasFocus()) {
         m_windowEdit->setText(QString::fromStdString(formatSI(m->viewLength() / fs, 4)).remove(QLatin1Char(' ')) + QLatin1Char('s'));
     }
-    m_playPosition->setText(tr("%1 .. %2 of %3")
+    QString actual;
+    if (m_playback->isPlaying() && m_playback->actualSpeed() > 0 && m_playback->actualSpeed() < 0.9 * m_playback->speed()) {
+        actual = tr("   (playing at %1x: the views cannot draw faster)").arg(m_playback->actualSpeed(), 0, 'g', 2);
+    }
+    m_playPosition->setText(tr("%1 .. %2 of %3%4")
                                 .arg(QString::fromStdString(formatTime(m->viewStart() / fs, 4)),
                                      QString::fromStdString(formatTime(m->viewEnd() / fs, 4)),
-                                     QString::fromStdString(formatTime(static_cast<double>(m->sampleCount()) / fs, 4))));
+                                     QString::fromStdString(formatTime(static_cast<double>(m->sampleCount()) / fs, 4)), actual));
 }
 
 void MainWindow::createDocks() {

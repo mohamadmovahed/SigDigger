@@ -71,7 +71,7 @@ double SpectrumView::dbToY(double db) const {
 void SpectrumView::scheduleRender() {
     if (m_pending) return;
     m_pending = true;
-    QTimer::singleShot(30, this, &SpectrumView::startRender);
+    QTimer::singleShot(0, this, &SpectrumView::startRender); // one render at a time already merges fast changes
 }
 
 void SpectrumView::resizeEvent(QResizeEvent*) {
