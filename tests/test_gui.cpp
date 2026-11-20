@@ -3,6 +3,7 @@
 #define CATCH_CONFIG_RUNNER
 #include "gui/MainWindow.h"
 #include "gui/OpenRawDialog.h"
+#include "gui/Panels.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -366,6 +367,49 @@ TEST_CASE("a raw file asks for its format every time it is opened") {
                          SampleFormat{SampleType::I16, true}, nullptr, &err));
     REQUIRE(w.openFile(meta + ".sigmf-meta"));
     CHECK(dialogs == 2);
+}
+
+TEST_CASE("the sample rate and center frequency can be edited and are remembered") {
+    QTemporaryDir dir;
+    std::vector<cf> x(48000, cf(0.1f, 0.0f));
+    MemorySignal src(x);
+    const QString base = dir.path() + "/rec";
+    std::string err;
+    const std::vector<Annotation> anns{{1000, 2000, -1000.0, 1000.0, "mark", ""}};
+    REQUIRE(exportSignal(src, 0, x.size(), {48000.0, 100e6, true}, anns, base.toStdString(), ExportContainer::SigMF,
+                         SampleFormat{SampleType::F32, true}, nullptr, &err));
+    {
+        MainWindow w;
+        w.show();
+        REQUIRE(w.openFile(base + ".sigmf-meta"));
+        REQUIRE(w.currentModel()->sampleRate() == Approx(48000.0));
+        // Edit in the Signal panel and apply.
+        auto* panel = w.findChild<SignalPanel*>();
+        REQUIRE(panel);
+        const auto edits = panel->findChildren<QLineEdit*>();
+        REQUIRE(edits.size() == 2);
+        edits[0]->setText("96k");
+        edits[1]->setText("433.92M");
+        for (QPushButton* b : panel->findChildren<QPushButton*>()) {
+            if (b->text() == "Apply") b->click();
+        }
+        SignalModel* m = w.currentModel();
+        CHECK(m->sampleRate() == Approx(96000.0));
+        CHECK(m->info().centerFrequency == Approx(433.92e6));
+        CHECK(m->sampleCount() == 48000); // same samples, now 0.5 s
+        REQUIRE(m->annotations().size() == 1);
+        CHECK(m->annotations()[0].freqHigh == Approx(2000.0)); // band scaled with the rate
+        // Through the window API too, e.g. back to 48 kS/s keeps the new center frequency.
+        w.setCurrentSignalInfo({64000.0, 433.92e6, true});
+        CHECK(m->sampleRate() == Approx(64000.0));
+        CHECK(m->annotations()[0].freqHigh == Approx(2000.0 * 64.0 / 96.0));
+    }
+    // Reopened later: the edited values are used instead of the SigMF header's.
+    MainWindow w2;
+    w2.show();
+    REQUIRE(w2.openFile(base + ".sigmf-meta"));
+    CHECK(w2.currentModel()->sampleRate() == Approx(64000.0));
+    CHECK(w2.currentModel()->info().centerFrequency == Approx(433.92e6));
 }
 
 int main(int argc, char* argv[]) {

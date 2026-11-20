@@ -6,6 +6,7 @@
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -24,6 +25,99 @@ QString secs(double s) {
     return QString::fromStdString(formatTime(s, 6));
 }
 } // namespace
+
+// ---- SignalPanel ---------------------------------------------------------------------------------------
+
+namespace {
+QString editText(double v) {
+    return QString::fromStdString(formatSI(v, 9)).remove(QLatin1Char(' '));
+}
+} // namespace
+
+SignalPanel::SignalPanel(QWidget* parent) : QWidget(parent) {
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(8, 6, 8, 6);
+    m_name = new QLabel(this);
+    m_name->setWordWrap(true);
+    m_name->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_details = new QLabel(this);
+    m_details->setWordWrap(true);
+    m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(m_name);
+    layout->addWidget(m_details);
+    auto* form = new QFormLayout;
+    m_rate = new QLineEdit(this);
+    m_rate->setToolTip(tr("Samples per second; SI suffixes allowed (2.4M, 250k). Press Enter to apply."));
+    m_center = new QLineEdit(this);
+    m_center->setToolTip(tr("RF frequency of 0 Hz in the signal (0 = unknown); SI suffixes allowed (433.92M). "
+                            "Press Enter to apply."));
+    form->addRow(tr("Sample rate:"), m_rate);
+    form->addRow(tr("RF center:"), m_center);
+    layout->addLayout(form);
+    m_error = new QLabel(this);
+    m_error->setStyleSheet(QStringLiteral("color: #c0392b"));
+    m_error->hide();
+    layout->addWidget(m_error);
+    auto* row = new QHBoxLayout;
+    m_apply = new QPushButton(tr("Apply"), this);
+    m_apply->setToolTip(tr("Use the sample rate and center frequency above (remembered for the file)"));
+    m_format = new QPushButton(tr("Format..."), this);
+    m_format->setToolTip(tr("Change how the samples are read (format, byte order, header)"));
+    row->addWidget(m_apply);
+    row->addWidget(m_format);
+    row->addStretch();
+    layout->addLayout(row);
+    layout->addStretch(1);
+    connect(m_apply, &QPushButton::clicked, this, &SignalPanel::apply);
+    connect(m_rate, &QLineEdit::returnPressed, this, &SignalPanel::apply);
+    connect(m_center, &QLineEdit::returnPressed, this, &SignalPanel::apply);
+    connect(m_format, &QPushButton::clicked, this, &SignalPanel::formatRequested);
+    clear();
+}
+
+void SignalPanel::setSignal(const QString& name, const QString& details, const SignalInfo& info, bool canReformat) {
+    m_has = true;
+    m_info = info;
+    m_name->setText(QStringLiteral("<b>%1</b>").arg(name.toHtmlEscaped()));
+    m_details->setText(details);
+    m_rate->setText(editText(info.sampleRate));
+    m_center->setText(editText(info.centerFrequency));
+    m_error->hide();
+    for (QWidget* w : std::initializer_list<QWidget*>{m_rate, m_center, m_apply}) w->setEnabled(true);
+    m_format->setEnabled(canReformat);
+}
+
+void SignalPanel::clear() {
+    m_has = false;
+    m_name->setText(tr("No signal."));
+    m_details->clear();
+    m_rate->clear();
+    m_center->clear();
+    m_error->hide();
+    for (QWidget* w : std::initializer_list<QWidget*>{m_rate, m_center, m_apply, m_format}) w->setEnabled(false);
+}
+
+void SignalPanel::apply() {
+    if (!m_has) return;
+    double rate = 0, center = 0;
+    if (!parseSI(m_rate->text().toStdString(), rate) || rate <= 0) {
+        m_error->setText(tr("Enter a sample rate above 0, e.g. 2.4M."));
+        m_error->show();
+        return;
+    }
+    if (!parseSI(m_center->text().toStdString(), center)) {
+        m_error->setText(tr("Enter a center frequency, e.g. 433.92M (0 = unknown)."));
+        m_error->show();
+        return;
+    }
+    m_error->hide();
+    SignalInfo info = m_info;
+    info.sampleRate = rate;
+    info.centerFrequency = center;
+    if (info == m_info) return;
+    m_info = info;
+    emit infoEdited(info);
+}
 
 // ---- MeasurementPanel --------------------------------------------------------------------------------
 

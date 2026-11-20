@@ -20,6 +20,10 @@ tools that made a tab can be saved as a **recipe** (a flow) and replayed on othe
   settings last used for that file (kept in `<file>.sigdigger`), otherwise from a guess based on the extension
   (`.cf32`, `.cfile`, `.cs16`, `.cs8`, `.cu8`, ...) and the name (`433.92MHz`, `2.4Msps`, gqrx's
   `gqrx_<date>_<time>_<freq>_<rate>_fc.raw`).
+- The **sample rate and RF center frequency** of any signal can be changed by hand in the **Signal** panel (type
+  e.g. `2.4M` / `433.92M` and press Enter) or with File > Signal Properties. Values measured in Hz on the signal
+  (annotation bands, symbol rate, carrier) are rescaled with the rate, and the change is remembered for the file
+  (also for SigMF and WAV files, whose header values it overrides).
 - **SigMF** recordings (`.sigmf-meta` + `.sigmf-data`): datatype, sample rate, center frequency and
   annotations.
 - **WAV** files: one channel = real, two channels = I/Q (PCM 8/16/24/32-bit, float 32/64, RF64), center

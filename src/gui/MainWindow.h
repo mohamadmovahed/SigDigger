@@ -37,6 +37,7 @@ class ToolRegistry;
 class PlaybackController;
 class ConstellationView;
 class MeasurementPanel;
+class SignalPanel;
 class AnnotationPanel;
 class ReportPanel;
 
@@ -70,6 +71,8 @@ public:
     /// Runs a tool on [begin, end) of the current tab (begin == end: the whole signal).
     bool runToolOnRange(const ITool& tool, const ParamValues& values, SamplePos begin, SamplePos end);
     PlaybackController* playback() const { return m_playback; }
+    /// Sets the current tab's sample rate and center frequency (as the Signal panel does).
+    void setCurrentSignalInfo(const SignalInfo& info);
     /// Runs a recipe on the current tab in the background.
     bool runRecipeSteps(const QJsonArray& steps, const QString& name);
     bool jobRunning() const;
@@ -97,6 +100,7 @@ private:
         unsigned bitsPerSymbol = 0;
         std::map<std::string, double> measurements;
         QString report;
+        bool infoEdited = false; ///< sample rate / center frequency set by the user (saved for the file)
     };
 
     struct Task {
@@ -137,6 +141,10 @@ private:
     void openBitsInBitDigger();
     QString findBitDigger(bool ask);
     void signalProperties();
+    /// Sets a tab's sample rate and center frequency: rescales values in Hz (annotation bands, measured symbol rate
+    /// and carrier) to the new rate, updates the views and remembers the change for the file.
+    void setSignalInfo(Document& doc, const SignalInfo& info);
+    void updateSignalPanel();
     void saveProject(Document& doc);
     bool loadProject(const QString& dataPath, SignalFile& file, std::vector<Annotation>& annotations, QJsonObject& view);
 
@@ -201,6 +209,8 @@ private:
 
     ConstellationView* m_constellation = nullptr;
     MeasurementPanel* m_measurements = nullptr;
+    SignalPanel* m_signalPanel = nullptr;
+    QDockWidget* m_signalDock = nullptr;
     AnnotationPanel* m_annotations = nullptr;
     ReportPanel* m_report = nullptr;
     QDockWidget* m_constellationDock = nullptr;

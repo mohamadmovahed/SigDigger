@@ -619,6 +619,10 @@ void MainWindow::createDocks() {
         addDockWidget(area, d);
         return d;
     };
+    m_signalPanel = new SignalPanel(this);
+    m_signalDock = dock(tr("Signal"), "signalDock", m_signalPanel, Qt::RightDockWidgetArea);
+    connect(m_signalPanel, &SignalPanel::infoEdited, this, [this](const SignalInfo& info) { setCurrentSignalInfo(info); });
+    connect(m_signalPanel, &SignalPanel::formatRequested, this, &MainWindow::signalProperties);
     m_measurements = new MeasurementPanel(this);
     m_measureDock = dock(tr("Measurements"), "measureDock", m_measurements, Qt::RightDockWidgetArea);
     m_constellation = new ConstellationView(this);
@@ -649,7 +653,8 @@ void MainWindow::createDocks() {
     }
     if (view) {
         QMenu* panels = view->addMenu(tr("P&anels"));
-        for (QDockWidget* d : {m_measureDock, m_constellationDock, m_annotationDock, m_reportDock}) panels->addAction(d->toggleViewAction());
+        for (QDockWidget* d : {m_signalDock, m_measureDock, m_constellationDock, m_annotationDock, m_reportDock}) panels->addAction(d->toggleViewAction());
+        m_signalDock->toggleViewAction()->setIcon(lineIcon("info"));
         m_measureDock->toggleViewAction()->setIcon(lineIcon("measure"));
         m_constellationDock->toggleViewAction()->setIcon(lineIcon("constellation"));
         m_annotationDock->toggleViewAction()->setIcon(lineIcon("annotation"));
@@ -827,6 +832,10 @@ bool MainWindow::openFile(const QString& path, bool ask) {
     if (!openSignal(f)) return false;
     Document* d = current();
     if (hasProject && !savedAnnotations.empty()) d->model->setAnnotations(savedAnnotations);
+    if (f.container != Container::Raw && f.remembered) {
+        d->infoEdited = true;
+        updateSignalPanel();
+    }
     if (f.container == Container::Raw) saveProject(*d); // remember the format
     addRecentFile(path);
     return true;
@@ -894,6 +903,7 @@ void MainWindow::onTabChanged(int index) {
     m_current = index;
     Document* d = current();
     if (!d) {
+        m_signalPanel->clear();
         m_playback->setModel(nullptr);
         syncPlaybackBar();
         m_stack->setCurrentWidget(m_welcome);
@@ -908,6 +918,7 @@ void MainWindow::onTabChanged(int index) {
     }
     m_stack->setCurrentWidget(d->view);
     m_playback->setModel(d->model);
+    updateSignalPanel();
     syncPlaybackBar();
     m_constellation->setModel(d->model);
     m_measurements->setModel(d->model);
@@ -1048,6 +1059,12 @@ bool MainWindow::loadProject(const QString& dataPath, SignalFile& file, std::vec
             file.info.centerFrequency = fmt["centerFrequency"].toDouble(file.info.centerFrequency);
             file.headerBytes = fmt["headerBytes"].toString().toULongLong();
         }
+        const QJsonObject info = root["info"].toObject();
+        if (file.container != Container::Raw && !info.isEmpty()) {
+            file.info.sampleRate = info["sampleRate"].toDouble(file.info.sampleRate);
+            file.info.centerFrequency = info["centerFrequency"].toDouble(file.info.centerFrequency);
+            file.remembered = true;
+        }
         annotations = annotationsFromJson(root["annotations"].toArray());
         view = root["view"].toObject();
         return true;
@@ -1058,8 +1075,13 @@ bool MainWindow::loadProject(const QString& dataPath, SignalFile& file, std::vec
 void MainWindow::saveProject(Document& doc) {
     if (doc.filePath.isEmpty()) return;
     const bool raw = doc.file.container == Container::Raw;
-    if (!raw && doc.model->annotations().empty()) return; // nothing to remember
+    if (!raw && doc.model->annotations().empty() && !doc.infoEdited) return; // nothing to remember
     QJsonObject root{{"app", "SigDigger"}, {"version", 1}};
+    if (!raw && doc.infoEdited) {
+        // SigMF / WAV: the header's rate and frequency, overridden by hand.
+        root["info"] = QJsonObject{{"sampleRate", doc.model->info().sampleRate},
+                                   {"centerFrequency", doc.model->info().centerFrequency}};
+    }
     if (raw) {
         root["format"] = QJsonObject{{"name", qs(doc.file.format.name())},
                                      {"swapIQ", doc.file.format.swapIQ},
@@ -1242,8 +1264,11 @@ void MainWindow::signalProperties() {
         if (dialog.exec() != QDialog::Accepted) return;
         const SignalFile nf = dialog.result();
         if (nf.format == d->file.format && nf.headerBytes == d->file.headerBytes) {
-            d->model->setInfo(nf.info);
+            const SignalInfo info = nf.info;
             d->file = nf;
+            d->file.info = d->model->info();
+            setSignalInfo(*d, info);
+            return;
         } else {
             // The samples are read differently: reopen in place.
             std::string err;
@@ -1298,8 +1323,71 @@ void MainWindow::signalProperties() {
     double r = 0, c = 0;
     if (parseSI(rate->text().toStdString(), r) && r > 0) info.sampleRate = r;
     if (parseSI(center->text().toStdString(), c)) info.centerFrequency = c;
-    d->model->setInfo(info);
+    setSignalInfo(*d, info);
+}
+
+void MainWindow::setCurrentSignalInfo(const SignalInfo& info) {
+    if (Document* d = current()) setSignalInfo(*d, info);
+}
+
+void MainWindow::setSignalInfo(Document& d, const SignalInfo& info) {
+    const SignalInfo old = d.model->info();
+    if (info.sampleRate <= 0) return;
+    const double ratio = info.sampleRate / old.sampleRate;
+    if (ratio != 1.0) {
+        // Everything measured in Hz on this signal scales with the sample rate (the samples stay the same).
+        std::vector<Annotation> anns = d.model->annotations();
+        for (Annotation& a : anns) {
+            a.freqLow *= ratio;
+            a.freqHigh *= ratio;
+        }
+        d.model->setAnnotations(anns);
+        for (auto& [key, value] : d.measurements) {
+            if (key == "symbol_rate" || key == "carrier" || key == "bandwidth" || key == "cursor_rate") value *= ratio;
+        }
+    }
+    d.model->setInfo(info);
+    d.file.info = info;
+    if (!d.filePath.isEmpty()) {
+        d.infoEdited = true;
+        saveProject(d);
+    }
+    if (&d == current()) {
+        m_measurements->setMeasurements(d.measurements);
+        updateSignalPanel();
+        syncPlaybackBar();
+    }
     updateStatus();
+    statusBar()->showMessage(tr("Sample rate %1, center frequency %2")
+                                 .arg(qs(formatRate(info.sampleRate)), qs(formatFrequency(info.centerFrequency, 6))),
+                             4000);
+}
+
+void MainWindow::updateSignalPanel() {
+    const Document* d = current();
+    if (!d) {
+        m_signalPanel->clear();
+        return;
+    }
+    QString kind;
+    if (d->filePath.isEmpty()) {
+        kind = tr("Tool output: %1").arg(d->origin.toHtmlEscaped());
+    } else {
+        switch (d->file.container) {
+        case Container::SigMF: kind = tr("SigMF recording"); break;
+        case Container::Wav: kind = tr("WAV file"); break;
+        case Container::Raw: kind = tr("Raw samples"); break;
+        }
+        kind += QStringLiteral(", ") + qs(d->file.format.description()).toHtmlEscaped();
+        if (d->infoEdited) kind += tr("<br><span style='color:gray'>Rate / frequency set by hand (remembered)</span>");
+    }
+    const SignalInfo& i = d->model->info();
+    const QString details = tr("%1<br>%L2 samples, %3%4")
+                                .arg(kind)
+                                .arg(d->model->sampleCount())
+                                .arg(qs(formatTime(static_cast<double>(d->model->sampleCount()) / i.sampleRate)))
+                                .arg(i.complex ? QString() : tr(", real-valued"));
+    m_signalPanel->setSignal(d->title, details, i, !d->filePath.isEmpty() && d->file.container == Container::Raw);
 }
 
 // ---- edit / view -------------------------------------------------------------------------------------
