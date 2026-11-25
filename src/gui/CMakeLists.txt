@@ -15,7 +15,8 @@ qt_add_library(sigdigger_gui STATIC
     Recipe.h Recipe.cpp
     OpenRawDialog.h OpenRawDialog.cpp
     Panels.h Panels.cpp
-    MainWindow.h MainWindow.cpp
+    MainWindow.h MainWindow.cpp MainWindowUtil.h
+    MainWindowUi.cpp MainWindowFiles.cpp MainWindowView.cpp MainWindowTools.cpp
 )
 if(TARGET dvbs2rx)
     target_sources(sigdigger_gui PRIVATE Dvbs2Monitor.h Dvbs2Monitor.cpp Dvbs2Panel.h Dvbs2Panel.cpp)
