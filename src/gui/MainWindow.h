@@ -35,6 +35,8 @@ namespace sd {
 
 class ToolRegistry;
 class PlaybackController;
+class Dvbs2Monitor;
+class Dvbs2Panel;
 class ConstellationView;
 class MeasurementPanel;
 class SignalPanel;
@@ -71,6 +73,9 @@ public:
     /// Runs a tool on [begin, end) of the current tab (begin == end: the whole signal).
     bool runToolOnRange(const ITool& tool, const ParamValues& values, SamplePos begin, SamplePos end);
     PlaybackController* playback() const { return m_playback; }
+    /// The live DVB-S2 decoder and its panel (null when built without the DVB-S2 receiver).
+    Dvbs2Monitor* dvbs2Monitor() const { return m_dvbs2; }
+    Dvbs2Panel* dvbs2Panel() const { return m_dvbs2Panel; }
     /// Sets the current tab's sample rate and center frequency (as the Signal panel does).
     void setCurrentSignalInfo(const SignalInfo& info);
     /// Runs a recipe on the current tab in the background.
@@ -202,6 +207,9 @@ private:
     QDoubleSpinBox* m_dbMax = nullptr;
     QCheckBox* m_autoLevels = nullptr;
     PlaybackController* m_playback = nullptr;
+    Dvbs2Monitor* m_dvbs2 = nullptr;
+    Dvbs2Panel* m_dvbs2Panel = nullptr;
+    QDockWidget* m_dvbs2Dock = nullptr;
     QComboBox* m_speedCombo = nullptr;
     QLineEdit* m_windowEdit = nullptr;
     QCheckBox* m_loopCheck = nullptr;

@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GUI tests (offscreen): open a signal, render the views, select, run tools and recipes.
 #define CATCH_CONFIG_RUNNER
+#ifdef SIGDIGGER_HAVE_DVBS2
+// Before any Qt header: dvbs2rx has a method named slots(), which Qt defines as a macro.
+#include "Dvbs2Gen.h"
+#endif
 #include "gui/MainWindow.h"
 #include "gui/OpenRawDialog.h"
 #include "gui/Panels.h"
 #include "gui/PlotUtil.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QPushButton>
 #include "gui/Playback.h"
+#ifdef SIGDIGGER_HAVE_DVBS2
+#include "gui/Dvbs2Monitor.h"
+#include "gui/Dvbs2Panel.h"
+#endif
 #include "gui/Recipe.h"
 #include "gui/SpectrogramView.h"
 #include "gui/SpectrumView.h"
@@ -468,6 +477,91 @@ TEST_CASE("playback never shows undrawn parts of the spectrogram or time plot") 
     CHECK(moved > 0.0); // it did move (as fast as the views could draw)
     REQUIRE(waitIdle(w));
 }
+
+#ifdef SIGDIGGER_HAVE_DVBS2
+TEST_CASE("the DVB-S2 panel decodes what is played") {
+    QTemporaryDir dir;
+    // QPSK 1/2 short frames carrying a transport stream, 1 MBd at 4 MS/s, about 0.5 s.
+    const test::Sent sent = test::transmit("QPSK 1/2", dvbs2rx::FrameSize::kShort, false, 60, 4, 0.20, 0.002, 10.0);
+    MemorySignal src(sent.iq);
+    const QString path = dir.path() + "/dvbs2_4Msps.cf32";
+    std::string err;
+    REQUIRE(exportSignal(src, 0, sent.iq.size(), {4e6, 0, true}, {}, path.toStdString(), ExportContainer::Raw,
+                         SampleFormat{SampleType::F32, true}, nullptr, &err));
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    Dvbs2Monitor* mon = w.dvbs2Monitor();
+    REQUIRE(mon);
+    REQUIRE(w.dvbs2Panel());
+    Dvbs2Settings s = mon->settings();
+    s.symbolRate = 1e6;
+    s.carrierOffset = 0.0;
+    s.rolloff = 0.20;
+    s.gold = 0;
+    mon->setSettings(s);
+    mon->setWaitForDecoder(true);
+    SignalModel* m = w.currentModel();
+    PlaybackController* p = w.playback();
+    p->setWindowSeconds(0.02);
+    REQUIRE(waitIdle(w));
+    mon->setEnabled(true);
+    // The panel shows settings made elsewhere.
+    {
+        const auto edits = w.dvbs2Panel()->findChildren<QLineEdit*>();
+        REQUIRE(edits.size() >= 2); // symbol rate, carrier (and the Gold code spin box's own editor)
+        CHECK(edits[0]->text() == "1M");
+        CHECK(edits[1]->text() == "0");
+        CHECK(w.dvbs2Panel()->findChildren<QCheckBox*>()[0]->isChecked());
+    }
+
+    // While playing, frames are decoded close behind the view (not only at the end of the signal).
+    p->setSpeed(0.05);
+    p->play();
+    QElapsedTimer early;
+    early.start();
+    while (mon->status().framesOk == 0 && early.elapsed() < 20000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    CHECK(mon->status().framesOk > 0);
+    CHECK(m->viewEnd() < 0.6 * static_cast<double>(m->sampleCount())); // long before the end
+    CHECK(mon->status().headerModcod == "QPSK 1/2");
+    p->pause();
+
+    // Play to the end: playback waits for the decoder, so every frame is decoded.
+    p->setSpeed(1.0);
+    p->play();
+    QElapsedTimer t;
+    t.start();
+    while (p->isPlaying() && t.elapsed() < 60000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    CHECK_FALSE(p->isPlaying());
+    t.restart();
+    while (mon->busy() && t.elapsed() < 20000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
+    Dvbs2Status st = mon->status();
+    INFO(w.dvbs2Panel()->statusText().toStdString());
+    CHECK(st.modcod == "QPSK 1/2");
+    CHECK(st.framesOk >= 50); // all but the frames needed to acquire
+    CHECK(st.framesFailed == 0);
+    CHECK(st.tsPackets > 200);
+    CHECK(st.carrierHz == Approx(8000.0).margin(300)); // 0.002 cycles/sample at 4 MS/s
+    CHECK(mon->decodedTo() == m->sampleCount());
+    CHECK_FALSE(mon->constellation().empty());
+    CHECK(w.dvbs2Panel()->statusText().contains("QPSK 1/2"));
+
+    // A jump back restarts the decoder at the new place.
+    p->rewind();
+    CHECK(mon->decodedTo() < 100000);
+    t.restart();
+    while (mon->busy() && t.elapsed() < 20000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    CHECK(mon->decodedTo() == static_cast<SamplePos>(m->viewEnd()));
+    CHECK(mon->status().framesOk < st.framesOk); // counting started again
+
+    // Off: nothing is decoded any more.
+    mon->setEnabled(false);
+    p->stepForward();
+    CHECK_FALSE(mon->busy());
+}
+#endif
 
 int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");

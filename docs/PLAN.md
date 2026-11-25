@@ -77,7 +77,7 @@ Status: **M0-M4 done**, plus playback and the DVB-S2 / S2X receiver.
 | M2 | Conditioning tools | Plugin API, generated dialogs with selection fills, background jobs; shift, gain, DC, inversion, real/complex, FIR filters, channel extraction, matched filter, resampling. |
 | M3 | Blind analysis | Signal parameters, symbol rate, carrier lines, modulation classifier, burst detection. |
 | M4 | Demodulation and flows | AM, FM, PSK / QAM, FSK, ASK / OOK with bits; recipes; BitDigger hand-off; constellation panel. |
-| M4b | DVB-S2 / S2X | Receiver tool on the `dvbs2rx` library (copied from Kilid with its `ldpc` decoder, `third_party/`): IQ to BBFRAMEs and TS files, symbols tab, bits for BitDigger. Next: GSE / generic stream decapsulation, 64-256APSK, VL-SNR, and the same per-frame constellation and MODCOD display during playback. |
+| M4b | DVB-S2 / S2X | Receiver tool on the `dvbs2rx` library (copied from Kilid with its `ldpc` decoder, `third_party/`): IQ to BBFRAMEs and TS files, symbols tab, bits for BitDigger; the DVB-S2 panel decodes during playback (background thread following the visible window, playback paced by it). Next: GSE / generic stream decapsulation, 64-256APSK, VL-SNR. |
 | M5 | Python scripting | Embedded Python with NumPy (as in BitDigger): console with the signal as a complex64 array, `@sd.tool` Python tools with generated dialogs. |
 | M5b | Audio | Listen while playing (AM / FM / SSB demodulated audio, or the IQ itself) through Qt Multimedia. |
 | M6 | Live SDR input | SoapySDR source (RTL-SDR, HackRF, Airspy, USRP, ...): live waterfall, record to SigMF, run recipes on captures. |

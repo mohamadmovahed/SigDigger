@@ -74,6 +74,18 @@ the selection (band center / width / edges) or from earlier measurements (symbol
 | Demodulation | AM, FM (with de-emphasis), **PSK / QAM** (BPSK, QPSK, 8PSK, 16/32/64QAM, 2/4-ASK, OOK; RRC matched filter, Gardner timing, decision-directed carrier loop, Gray or differential decoding), **FSK** (2 / 4 tones), **ASK / OOK** |
 | DVB-S2 / S2X | **DVB-S2 / S2X Receiver**: all DVB-S2 MODCODs and the DVB-S2X MODCODs up to 32APSK, normal and short frames, pilots on/off, CCM/VCM/ACM, single and multiple input streams; frame sync, carrier and timing recovery, LDPC + BCH; writes the transport stream(s) to `.ts`, opens the equalised symbols in a tab and gives TS packets, BBFRAME data fields or whole BBFRAMEs to BitDigger |
 
+### DVB-S2 while playing
+The **DVB-S2** panel (View > Panels) runs the DVB-S2 / S2X receiver on what the views show. Enter the symbol
+rate, carrier offset, roll-off and Gold code (or take the measured ones), tick *Decode what is shown* and play:
+the panel shows the lock state, the MODCOD (from the frame headers at once, then from the decoded frames),
+Es/N0, the carrier and symbol clock offsets, the LDPC iterations, the frames found / at the decoder / decoded /
+failed, the TS packets and the constellation of the last frame. The decoder keeps its lock as long as the window
+moves on (playback, scrolling forward); a jump restarts it at the new place. With *Playback waits for the
+decoder* (default) no frame is skipped; without, playback keeps its speed and the decoder skips ahead when it
+falls behind.
+
+![The DVB-S2 panel while a recording plays](docs/images/dvbs2.png)
+
 ### Blind analysis
 Processing tools (edit, filter, resample, demodulation) stream through their input block by block (64k
 samples per read, output to a memory-mapped temporary file when large), so they handle recordings of any size.

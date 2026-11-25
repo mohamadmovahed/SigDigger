@@ -6,6 +6,10 @@
 #include "gui/ConstellationView.h"
 #include "gui/OpenRawDialog.h"
 #include "gui/Playback.h"
+#ifdef SIGDIGGER_HAVE_DVBS2
+#include "gui/Dvbs2Monitor.h"
+#include "gui/Dvbs2Panel.h"
+#endif
 #include "gui/Panels.h"
 #include "gui/Recipe.h"
 #include "gui/SpectrogramView.h"
@@ -159,9 +163,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
             v->timeView()->prefetch(start);
         }
     });
+#ifdef SIGDIGGER_HAVE_DVBS2
+    m_dvbs2 = new Dvbs2Monitor(this);
+#endif
     m_playback->setBusyCheck([this] {
         SignalView* v = currentView();
-        return v && (v->spectrogram()->renderBusy() || v->spectrum()->renderBusy() || v->timeView()->renderBusy());
+        if (v && (v->spectrogram()->renderBusy() || v->spectrum()->renderBusy() || v->timeView()->renderBusy())) return true;
+#ifdef SIGDIGGER_HAVE_DVBS2
+        if (m_dvbs2->waitForDecoder() && m_dvbs2->busy()) return true; // playback waits for the DVB-S2 decoder
+#endif
+        return false;
     });
     createActions();
     createMenus();
@@ -177,6 +188,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
 MainWindow::~MainWindow() {
     if (m_task) m_task->control->cancel();
     if (m_jobThread.joinable()) m_jobThread.join();
+    m_playback->setModel(nullptr);
+#ifdef SIGDIGGER_HAVE_DVBS2
+    m_dvbs2->setModel(nullptr);
+#endif
     // Views first (their render threads), then models.
     for (auto& d : m_docs) {
         delete d->view;
@@ -646,6 +661,13 @@ void MainWindow::createDocks() {
     m_annotationDock = dock(tr("Annotations"), "annotationDock", m_annotations, Qt::RightDockWidgetArea);
     m_report = new ReportPanel(this);
     m_reportDock = dock(tr("Report"), "reportDock", m_report, Qt::BottomDockWidgetArea);
+#ifdef SIGDIGGER_HAVE_DVBS2
+    m_dvbs2Panel = new Dvbs2Panel(m_dvbs2, this);
+    m_dvbs2Panel->setMeasurementSource([this] { return currentMeasurements(); });
+    m_dvbs2Dock = dock(tr("DVB-S2"), "dvbs2Dock", m_dvbs2Panel, Qt::RightDockWidgetArea);
+    tabifyDockWidget(m_annotationDock, m_dvbs2Dock);
+    m_constellationDock->raise();
+#endif
     tabifyDockWidget(m_constellationDock, m_annotationDock);
     m_constellationDock->raise();
     m_reportDock->hide();
@@ -674,6 +696,10 @@ void MainWindow::createDocks() {
         m_constellationDock->toggleViewAction()->setIcon(lineIcon("constellation"));
         m_annotationDock->toggleViewAction()->setIcon(lineIcon("annotation"));
         m_reportDock->toggleViewAction()->setIcon(lineIcon("report"));
+        if (m_dvbs2Dock) {
+            panels->addAction(m_dvbs2Dock->toggleViewAction());
+            m_dvbs2Dock->toggleViewAction()->setIcon(lineIcon("constellation"));
+        }
     }
 }
 
@@ -900,6 +926,9 @@ void MainWindow::closeDocument(int index) {
     m_docs.erase(m_docs.begin() + index);
     saveProject(*doc);
     m_playback->setModel(nullptr);
+#ifdef SIGDIGGER_HAVE_DVBS2
+    m_dvbs2->setModel(nullptr);
+#endif
     m_constellation->setModel(nullptr);
     m_measurements->setModel(nullptr);
     m_annotations->setModel(nullptr);
@@ -920,6 +949,9 @@ void MainWindow::onTabChanged(int index) {
     if (!d) {
         m_signalPanel->clear();
         m_playback->setModel(nullptr);
+#ifdef SIGDIGGER_HAVE_DVBS2
+        m_dvbs2->setModel(nullptr);
+#endif
         syncPlaybackBar();
         m_stack->setCurrentWidget(m_welcome);
         m_constellation->setModel(nullptr);
@@ -933,6 +965,9 @@ void MainWindow::onTabChanged(int index) {
     }
     m_stack->setCurrentWidget(d->view);
     m_playback->setModel(d->model);
+#ifdef SIGDIGGER_HAVE_DVBS2
+    m_dvbs2->setModel(d->model);
+#endif
     updateSignalPanel();
     syncPlaybackBar();
     m_constellation->setModel(d->model);
@@ -1294,6 +1329,10 @@ void MainWindow::signalProperties() {
             }
             const auto anns = d->model->annotations();
             const int index = m_current;
+            m_playback->setModel(nullptr);
+#ifdef SIGDIGGER_HAVE_DVBS2
+            m_dvbs2->setModel(nullptr);
+#endif
             m_stack->removeWidget(d->view);
             m_constellation->setModel(nullptr);
             m_measurements->setModel(nullptr);

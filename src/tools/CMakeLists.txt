@@ -13,7 +13,8 @@ add_library(sigdigger_tools STATIC
 target_link_libraries(sigdigger_tools PUBLIC sigdigger_plugin_api)
 
 if(TARGET dvbs2rx)
-    target_sources(sigdigger_tools PRIVATE Dvbs2Tool.cpp)
+    target_sources(sigdigger_tools PRIVATE Dvbs2Tool.cpp Dvbs2Live.h Dvbs2Live.cpp)
     target_link_libraries(sigdigger_tools PRIVATE dvbs2rx::dvbs2rx)
-    target_compile_definitions(sigdigger_tools PRIVATE SIGDIGGER_HAVE_DVBS2)
+    # PUBLIC: the GUI shows the DVB-S2 panel only when the receiver is built in.
+    target_compile_definitions(sigdigger_tools PUBLIC SIGDIGGER_HAVE_DVBS2)
 endif()
