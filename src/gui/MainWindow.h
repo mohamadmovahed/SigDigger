@@ -43,6 +43,10 @@ class SignalPanel;
 class AnnotationPanel;
 class ReportPanel;
 class ConsolePanel;
+class LiveCapture;
+class LivePanel;
+class SdrBackend;
+struct SdrSettings;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -86,6 +90,21 @@ public:
     bool waitForJob(int timeoutMs = 60000);
     /// Writes the current tab's bits to a file (and a .bitdigger view file with the row width).
     bool writeBits(const QString& path, int rowBits, QString* error = nullptr);
+    /// Starts receiving from a device in a new live tab. Returns the tab index, or -1 with `error`.
+    int openLive(SdrBackend& backend, const QString& args, const SdrSettings& settings, double historySeconds,
+                 QString* error = nullptr);
+    /// The backends that can open devices (simulated, SoapySDR, IIO).
+    const std::vector<std::unique_ptr<SdrBackend>>& sdrBackends() const { return m_sdrBackends; }
+    LivePanel* livePanel() const { return m_livePanel; }
+    /// The current tab's capture (null when the current tab is not live).
+    LiveCapture* currentCapture() const;
+    /// Copies the selection (or the visible part) of the current tab into a new tab. Returns the index or -1.
+    int snapshot();
+    /// Starts recording the current live tab to `path` (SigMF), or stops when recording. Returns false on error.
+    bool toggleRecording(const QString& path = {});
+    /// Moves the view of the current live tab to the newest samples (normally done by a timer).
+    void followLive();
+
     /// The Python console (works without Python: it then says why scripting is not available).
     ConsolePanel* console() const { return m_console; }
     /// Reloads the tools defined in Python scripts (scriptFolders()).
@@ -114,6 +133,10 @@ private:
         std::map<std::string, double> measurements;
         QString report;
         bool infoEdited = false; ///< sample rate / center frequency set by the user (saved for the file)
+        std::shared_ptr<LiveCapture> live; ///< live tabs: the running (or stopped) capture
+        bool follow = true;                ///< live: the view follows the newest samples
+        double liveWindow = 0.0;           ///< live: wanted view length (samples)
+        double liveSetLength = 0.0;        ///< live: the view length set last by followLive()
     };
 
     struct Task {
@@ -185,6 +208,11 @@ private:
     void runSavedRecipe(const QString& path);
     void fillRecipesMenu(QMenu* menu);
 
+    // Live SDR
+    void openLiveDialog();
+    void createLiveDock();
+    void stopLive();
+
     // Python
     void setupPython();
     void runPythonScript();
@@ -241,6 +269,11 @@ private:
     ConsolePanel* m_console = nullptr;
     QDockWidget* m_consoleDock = nullptr;
     std::vector<std::string> m_pythonToolIds;
+    std::vector<std::unique_ptr<SdrBackend>> m_sdrBackends;
+    LivePanel* m_livePanel = nullptr;
+    QDockWidget* m_liveDock = nullptr;
+    QTimer* m_liveTimer = nullptr;
+    unsigned m_liveTicks = 0;
 
     QLabel* m_statusHover = nullptr;
     QLabel* m_statusSignal = nullptr;

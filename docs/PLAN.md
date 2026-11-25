@@ -15,7 +15,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 | File access | **Read-only memory mapping**, 64-bit sample positions; tool outputs are cf32 in memory or in a memory-mapped temporary file | 100 GB recordings open instantly; a tool output can be as large as its input. |
 | DSP | **Own implementation** (FFT radix-2 + Bluestein, Kaiser FIR design, overlap-save filtering, polyphase resampler) | No extra dependency to build on Windows; fast enough for interactive use. FFTW / SIMD can be added behind the same interface (M8). |
 | Flows | **Tabs + recipes** (as in BitDigger): every tool output is a tab; each tab keeps the chain of steps that made it; recipes are saved JSON chains | Agreed with the owner. A node-graph editor is not planned. |
-| Inputs | Raw IQ (all common sample formats), SigMF, WAV, real-valued files. **Live SDR later** (M6) | Agreed with the owner. |
+| Inputs | Raw IQ (all common sample formats), SigMF, WAV, real-valued files; live SDR (M6: SoapySDR, libiio, simulated) | Agreed with the owner. |
 | BitDigger hand-off | Bits are written as a file plus a `.bitdigger` view file (row width) and BitDigger is started on it | Agreed with the owner. Keeps the two programs independent. |
 | Extensibility | C++ plugins with the same model as BitDigger (`ITool`, parameters build the dialog) | C++ for speed; Python scripting with NumPy (M5), like BitDigger's, for quick experiments. |
 | Tests | Catch2: unit tests on synthetic signals (formats, FFT, filters, resampler, estimators, demodulators, tools) and offscreen GUI tests (open, render, select, run a flow, replay a recipe) | Every estimator and demodulator is checked against known parameters. |
@@ -36,6 +36,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 │ dsp:   Fft · Window · Fir · Resampler · ChannelExtractor · Spectrum (Welch)      │
 │        Analysis (spectrum stats, symbol rate, M-th power, classifier, bursts)    │
 │        Demod (constellations, Gardner SymbolSync, CarrierSync, AGC)              │
+│ sdr:   SdrDevice (Simulated · SoapySDR · IIO) · LiveSignal ring · LiveCapture    │
 │ core:  MappedFile · SampleFormat · SignalSource / FileSignal / SignalWriter      │
 │        SignalFile (raw / SigMF / WAV probe, open, export) · Json · Units         │
 └──────────────────────────────────────────────────────────────────────────────────┘
@@ -68,7 +69,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 
 ## 4. Milestones
 
-Status: **M0-M5 done**, plus playback and the DVB-S2 / S2X receiver.
+Status: **M0-M6 done** (except M5b), plus playback and the DVB-S2 / S2X receiver.
 
 | # | Milestone | Content |
 |---|---|---|
@@ -80,7 +81,7 @@ Status: **M0-M5 done**, plus playback and the DVB-S2 / S2X receiver.
 | M4b | DVB-S2 / S2X | Receiver tool on the `dvbs2rx` library (copied from Kilid with its `ldpc` decoder, `third_party/`): IQ to BBFRAMEs and TS files, symbols tab, bits for BitDigger; the DVB-S2 panel decodes during playback (background thread following the visible window, playback paced by it). Next: GSE / generic stream decapsulation, 64-256APSK, VL-SNR. |
 | M5 | Python scripting | Embedded Python with NumPy (as in BitDigger): console with the signal as a complex64 array, `@sd.tool` Python tools with generated dialogs (done; interpreter in a module loaded at runtime, private Python in the Windows packages). |
 | M5b | Audio | Listen while playing (AM / FM / SSB demodulated audio, or the IQ itself) through Qt Multimedia. |
-| M6 | Live SDR input | SoapySDR source (RTL-SDR, HackRF, Airspy, USRP, ...): live waterfall, record to SigMF, run recipes on captures. |
+| M6 | Live SDR input | Done: SoapySDR and libiio (AD9361 family) backends plus a simulated receiver (`src/sdr`, no Qt); live tab over a ring buffer with fixed sample positions (views follow the newest samples like playback), tuning and gain while receiving, SigMF recording on its own thread, snapshots for tools and recipes. Next: more device settings (sensor readouts, DC / IQ correction), recording triggers (burst / time), Windows packages with SoapySDR and libiio. |
 | M7 | More analysis | Cyclic spectrum (SCF) view, OFDM parameters (FFT size and cyclic prefix from autocorrelation), spread-spectrum chip rate, burst-by-burst demodulation with per-burst sync, GMSK / CPM demodulator, AFC for drifting carriers, eye diagram view. |
 | M8 | Release 1.0 | Performance (SIMD FFT / filters or optional FFTW, parallel spectrogram columns), user documentation, more file formats (SigMF archives, `.complex16u` etc.). |
 

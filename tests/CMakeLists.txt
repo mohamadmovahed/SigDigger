@@ -17,8 +17,9 @@ add_executable(core_tests
     test_analysis.cpp
     test_demod.cpp
     test_tools.cpp
+    test_live.cpp
 )
-target_link_libraries(core_tests PRIVATE sigdigger_core sigdigger_dsp sigdigger_tools Catch2::Catch2WithMain)
+target_link_libraries(core_tests PRIVATE sigdigger_core sigdigger_dsp sigdigger_tools sigdigger_sdr Catch2::Catch2WithMain)
 if(TARGET dvbs2rx)
     target_sources(core_tests PRIVATE test_dvbs2.cpp)
     target_link_libraries(core_tests PRIVATE dvbs2rx::dvbs2rx)

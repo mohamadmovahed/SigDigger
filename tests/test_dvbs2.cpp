@@ -52,7 +52,9 @@ Received receive(const std::vector<cf>& iq, double fs, double rs, double carrier
         if (t->info().id == "demod.dvbs2") tool = t.get();
     }
     REQUIRE(tool);
-    const std::string ts = (std::filesystem::temp_directory_path() / "sd_dvbs2_test.ts").string();
+    // A file of its own: ctest runs test cases in parallel processes.
+    const std::string ts =
+        (std::filesystem::temp_directory_path() / ("sd_dvbs2_test_" + std::to_string(std::random_device{}()) + ".ts")).string();
     std::filesystem::remove(ts);
     ParamValues v;
     v.setReal("rate", rs);
@@ -83,6 +85,8 @@ Received receive(const std::vector<cf>& iq, double fs, double rs, double carrier
         std::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(i), 188, p.begin());
         r.packets.push_back(p);
     }
+    f.close();
+    std::filesystem::remove(ts);
     return r;
 }
 

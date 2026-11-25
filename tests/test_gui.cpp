@@ -27,6 +27,8 @@
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
 #include "python/PythonEngine.h"
+#include "gui/LivePanel.h"
+#include "sdr/LiveCapture.h"
 
 #include "core/SignalFile.h"
 #include "dsp/Demod.h"
@@ -41,6 +43,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 
 #include <cmath>
@@ -563,6 +566,75 @@ TEST_CASE("the DVB-S2 panel decodes what is played") {
     CHECK_FALSE(mon->busy());
 }
 #endif
+
+TEST_CASE("a live tab follows the receiver, records, takes snapshots and stops") {
+    MainWindow w;
+    w.show();
+    SdrBackend* sim = nullptr;
+    for (const auto& b : w.sdrBackends()) {
+        if (b->name() == "Simulated") sim = b.get();
+    }
+    REQUIRE(sim);
+    SdrSettings s;
+    s.sampleRate = 1e6;
+    s.centerFrequency = 100e6;
+    QString error;
+    const int tab = w.openLive(*sim, {}, s, 2.0, &error);
+    INFO(error.toStdString());
+    REQUIRE(tab >= 0);
+    LiveCapture* cap = w.currentCapture();
+    REQUIRE(cap);
+    CHECK(w.livePanel()->capture() == cap);
+    SignalModel* m = w.currentModel();
+    CHECK(m->info().centerFrequency == 100e6);
+
+    // The view grows to half a second and then moves with the newest samples.
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 15000 && !(m->viewLength() >= 499000 && m->sampleCount() > 800000)) QTest::qWait(20);
+    CHECK(m->viewLength() >= 499000);
+    const double start1 = m->viewStart();
+    t.restart();
+    while (t.elapsed() < 10000 && m->viewStart() <= start1 + 100000) QTest::qWait(20);
+    CHECK(m->viewStart() > start1 + 100000);
+    CHECK(static_cast<double>(m->sampleCount()) - m->viewEnd() < 0.5e6);
+
+    // Follow off: the view stays.
+    w.livePanel()->setFollow(false);
+    QTest::qWait(100);
+    const double frozen = m->viewStart();
+    QTest::qWait(300);
+    CHECK(m->viewStart() == frozen);
+    w.livePanel()->setFollow(true);
+
+    // Snapshot of a selection: a normal tab tools can run on.
+    const int docs = w.documentCount();
+    const auto end = static_cast<SamplePos>(m->viewEnd());
+    m->setSelection(end - 100000, end);
+    const int snap = w.snapshot();
+    REQUIRE(snap == docs);
+    CHECK(w.currentModel()->sampleCount() == 100000);
+    CHECK(w.currentCapture() == nullptr);
+    CHECK(w.currentModel()->info().sampleRate == 1e6);
+
+    // Record, then the recording opens as a tab.
+    w.setCurrentDocument(tab);
+    QTemporaryDir dir;
+    REQUIRE(w.toggleRecording(dir.filePath("capture.sigmf-meta")));
+    t.restart(); // progress-based: slow (debug, loaded) machines generate the simulated signal slower
+    while (t.elapsed() < 15000 && cap->stats().recorded <= 150000) QTest::qWait(20);
+    REQUIRE(w.toggleRecording());
+    CHECK(w.documentCount() == docs + 2);
+    CHECK(w.currentModel()->sampleCount() > 100000);
+    CHECK(w.currentModel()->info().centerFrequency == 100e6);
+
+    w.setCurrentDocument(tab);
+    QMetaObject::invokeMethod(w.livePanel(), "stopRequested");
+    CHECK_FALSE(cap->running());
+    const auto count = cap->signal()->sampleCount();
+    QTest::qWait(100);
+    CHECK(cap->signal()->sampleCount() == count);
+}
 
 #ifdef SIGDIGGER_TEST_MODULE_DIR
 TEST_CASE("Python tools and the console work in the window") {

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
 #include "gui/Playback.h"
+#include "core/Units.h"
 #include "gui/Theme.h"
 #include "python/PythonEngine.h"
+#include "sdr/SdrDevice.h"
 
 #include <QAction>
 #include <QApplication>
@@ -30,8 +32,14 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption size("size", "Window size for --screenshot, e.g. 1400x900", "WxH", "1400x900");
     const QCommandLineOption waterfall("waterfall", "Start in the waterfall layout");
     const QCommandLineOption windowSeconds("window", "Show a time window of this many seconds (e.g. 0.1)", "seconds");
+    const QCommandLineOption live("live",
+                                  "Start receiving: <backend>[:<device arguments>], e.g. Simulated, SoapySDR:driver=rtlsdr or "
+                                  "IIO:ip:192.168.2.1",
+                                  "device");
+    const QCommandLineOption liveRate("rate", "Sample rate for --live (default 2.4M)", "S/s", "2.4M");
+    const QCommandLineOption liveFreq("frequency", "Center frequency for --live (default 100M)", "Hz", "100M");
     const QCommandLineOption selfTest("python-self-test", "Check that Python scripting with NumPy works, then exit");
-    parser.addOptions({shot, size, waterfall, windowSeconds, selfTest});
+    parser.addOptions({shot, size, waterfall, windowSeconds, live, liveRate, liveFreq, selfTest});
     parser.process(app);
 
     if (parser.isSet(selfTest)) {
@@ -54,6 +62,22 @@ int main(int argc, char* argv[]) {
     }
     window.show();
     for (const QString& f : parser.positionalArguments()) window.openFile(f, !parser.isSet(shot));
+    if (parser.isSet(live)) {
+        const QString spec = parser.value(live);
+        const QString name = spec.section(QLatin1Char(':'), 0, 0);
+        const QString args = spec.section(QLatin1Char(':'), 1);
+        sd::SdrSettings s;
+        const bool ok = sd::parseSI(parser.value(liveRate).toStdString(), s.sampleRate) &&
+                        sd::parseSI(parser.value(liveFreq).toStdString(), s.centerFrequency);
+        sd::SdrBackend* backend = nullptr;
+        for (const auto& b : window.sdrBackends()) {
+            if (QString::fromStdString(b->name()).compare(name, Qt::CaseInsensitive) == 0) backend = b.get();
+        }
+        QString error = ok ? QString() : QStringLiteral("bad --rate or --frequency");
+        if (!backend) error = QStringLiteral("no backend \"%1\"").arg(name);
+        if (error.isEmpty() && window.openLive(*backend, args, s, 2.0, &error) < 0) backend = nullptr;
+        if (!error.isEmpty()) std::fprintf(stderr, "--live: %s\n", error.toLocal8Bit().constData());
+    }
     if (parser.isSet(windowSeconds)) window.playback()->setWindowSeconds(parser.value(windowSeconds).toDouble());
     if (parser.isSet(waterfall)) {
         for (QAction* a : window.findChildren<QAction*>()) {

@@ -28,7 +28,8 @@ tools that made a tab can be saved as a **recipe** (a flow) and replayed on othe
   annotations.
 - **WAV** files: one channel = real, two channels = I/Q (PCM 8/16/24/32-bit, float 32/64, RF64), center
   frequency from the SDR# / HDSDR `auxi` chunk.
-- Live capture from SDR devices is planned (see [docs/PLAN.md](docs/PLAN.md)).
+- **Live SDR** input (see [Live SDR](#live-sdr)): SoapySDR devices, AD9361-family receivers through libiio, and
+  a simulated receiver.
 
 ### Views
 All views of a tab share one time range, frequency range, selection and cursor:
@@ -86,6 +87,29 @@ falls behind.
 
 ![The DVB-S2 panel while a recording plays](docs/images/dvbs2.png)
 
+### Live SDR
+File > Open Live SDR... (Ctrl+L) receives from a device into a **live tab**:
+
+- **SoapySDR** backend: RTL-SDR, HackRF, Airspy, SDRplay, LimeSDR, USRP, bladeRF, PlutoSDR, ... (whatever
+  SoapySDR modules are installed); *Find* lists the connected devices, or type arguments such as
+  `driver=rtlsdr,serial=0001`.
+- **IIO** backend (libiio): AD9361 / AD9363 / AD9364 receivers (ADALM-PLUTO, FMCOMMS2-5, ADRV9361, own boards
+  running `iiod`), by USB or the network (`ip:192.168.2.1`, `usb:1.2.5`). Sample rates from 2.084 MS/s (lower rates
+  need the AD9361 FIR filters; resample in SigDigger instead).
+- **Simulated** receiver: noise, a tone, an FM carrier and QPSK bursts around 100 MHz (also 433.92 MHz,
+  1090 MHz, 2.437 GHz), in real time, to try the live view without hardware.
+
+The last *History* seconds (default 2 s, at most 1 GiB) stay in memory: the views follow the newest samples like
+playback does (only new spectrogram columns are computed), and with *Follow* off the view stays where it is to
+look back. The **Live** panel tunes and sets the gain while receiving, **records** everything from the moment
+*Record* is pressed to a SigMF file (written by its own thread; the recording opens as a tab when it stops),
+takes **snapshots** (the selection or the visible part as a normal tab, for tools and recipes) and stops the
+receiver. Tools, the DVB-S2 panel and Python (`sd.signal()`) also work on the live tab itself.
+`SigDigger --live Simulated --rate 2M --frequency 100.2M` (or `--live SoapySDR:driver=rtlsdr`,
+`--live IIO:ip:192.168.2.1`) starts receiving from the command line.
+
+![Live waterfall from the simulated receiver](docs/images/live.png)
+
 ### Blind analysis
 Processing tools (edit, filter, resample, demodulation) stream through their input block by block (64k
 samples per read, output to a memory-mapped temporary file when large), so they handle recordings of any size.
@@ -130,14 +154,17 @@ center frequency in an `auxi` chunk) or raw samples, in any sample format.
 
 Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
 Catch2 v3 is used if installed, otherwise downloaded automatically. Python scripting is optional (see
-[Python scripting](#python-scripting)). There are no other dependencies (the FFT,
+[Python scripting](#python-scripting)), and so are the live SDR backends: SoapySDR (`libsoapysdr-dev`, on Windows
+the PothosSDR / radioconda SoapySDR) and libiio (`libiio-dev`, on Windows the libiio installer); each is used
+when found (`-DSIGDIGGER_WITH_SOAPY=OFF` / `-DSIGDIGGER_WITH_IIO=OFF` leave them out). There are no other dependencies (the FFT,
 filters and resamplers are part of SigDigger; the DVB-S2 receiver and its LDPC decoder are included in
 `third_party/`, `-DSIGDIGGER_WITH_DVBS2=OFF` leaves them out).
 
 ### Linux (Ubuntu 24.04)
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy
+sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy \
+    libsoapysdr-dev soapysdr-module-all libiio-dev
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
@@ -258,12 +285,13 @@ src/dsp         FFT, windows, FIR design and filtering, resampler, channel extra
 src/plugin_api  Tool / plugin interface (header)
 src/tools       Built-in tools (edit, filter, resample, analysis, demodulation)
 src/gui         Qt Widgets UI: views, panels, tool dialogs, recipes, Python console, main window
+src/sdr         Live SDR input (no Qt): devices (simulated, SoapySDR, libiio), ring-buffer live signal, SigMF recording
 src/python      Embedded Python (pybind11 module "sigdigger", loaded at runtime) and Python tools
 scripts         Example Python tool scripts
 src/app         Executable entry point
 plugins/example Example external plugin (Raise to Power N)
 third_party     dvbs2rx (DVB-S2/S2X receiver, from Kilid) and ldpc (LDPC / BCH, from Ldpc); see third_party/README.md
-tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools, Python) and offscreen GUI tests
+tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools, live capture, Python) and offscreen GUI tests
 docs            Project plan and screenshots
 ```
 

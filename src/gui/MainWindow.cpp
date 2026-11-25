@@ -5,6 +5,7 @@
 #include "core/Paths.h"
 #include "core/Units.h"
 #include "gui/ConstellationView.h"
+#include "gui/LivePanel.h"
 #include "gui/OpenRawDialog.h"
 #include "gui/Playback.h"
 #ifdef SIGDIGGER_HAVE_DVBS2
@@ -17,6 +18,7 @@
 #include "gui/SpectrumView.h"
 #include "gui/Theme.h"
 #include "gui/TimeView.h"
+#include "sdr/LiveCapture.h"
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
 
@@ -322,6 +324,7 @@ void MainWindow::onTabChanged(int index) {
         m_measurements->setModel(nullptr);
         m_annotations->setModel(nullptr);
         m_report->setText({});
+        m_livePanel->setCapture(nullptr, true);
         updateActions();
         updateTitle();
         updateStatus();
@@ -329,6 +332,7 @@ void MainWindow::onTabChanged(int index) {
     }
     m_stack->setCurrentWidget(d->view);
     m_playback->setModel(d->model);
+    m_livePanel->setCapture(d->live.get(), d->follow);
 #ifdef SIGDIGGER_HAVE_DVBS2
     m_dvbs2->setModel(d->model);
 #endif

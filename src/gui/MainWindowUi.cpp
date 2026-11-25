@@ -63,6 +63,8 @@ void MainWindow::createActions() {
     connect(add("open", tr("&Open..."), QKeySequence::Open, "open"), &QAction::triggered, this, [this] { openDialog(false); });
     connect(add("openRaw", tr("Open as &Raw Samples..."), QKeySequence(tr("Ctrl+Shift+O"))), &QAction::triggered, this,
             [this] { openDialog(true); });
+    connect(add("live", tr("Open &Live SDR..."), QKeySequence(tr("Ctrl+L")), "antenna"), &QAction::triggered, this,
+            &MainWindow::openLiveDialog);
     connect(add("export", tr("&Save Signal As..."), QKeySequence::Save, "save"), &QAction::triggered, this, &MainWindow::exportSignal);
     connect(add("exportBits", tr("Save &Bits As...")), &QAction::triggered, this, &MainWindow::exportBits);
     connect(add("bitdigger", tr("Open Bits in &BitDigger"), QKeySequence(tr("Ctrl+B")), "bitdigger"), &QAction::triggered, this,
@@ -168,6 +170,7 @@ void MainWindow::createMenus() {
     QMenu* file = menuBar()->addMenu(tr("&File"));
     file->addAction(m_act["open"]);
     file->addAction(m_act["openRaw"]);
+    file->addAction(m_act["live"]);
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     file->addSeparator();
     file->addAction(m_act["export"]);
@@ -308,6 +311,7 @@ void MainWindow::createToolBar() {
     tb->setMovable(false);
     tb->setIconSize(QSize(20, 20));
     tb->addAction(m_act["open"]);
+    tb->addAction(m_act["live"]);
     tb->addAction(m_act["export"]);
     tb->addSeparator();
     tb->addAction(m_act["zoomIn"]);
@@ -523,6 +527,7 @@ void MainWindow::createDocks() {
     tabifyDockWidget(m_constellationDock, m_annotationDock);
     m_constellationDock->raise();
     m_reportDock->hide();
+    createLiveDock();
     m_console = new ConsolePanel(this);
     m_consoleDock = dock(tr("Python Console"), "consoleDock", m_console, Qt::BottomDockWidgetArea);
     tabifyDockWidget(m_reportDock, m_consoleDock);

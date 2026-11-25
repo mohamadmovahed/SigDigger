@@ -521,6 +521,12 @@ private:
                 p.drawPolygon(QPolygonF({{20, 6}, {13, 12}, {20, 18}}));
                 p.drawPolygon(QPolygonF({{12, 6}, {5, 12}, {12, 18}}));
             }
+        } else if (n == "antenna") {
+            p.drawLine(QPointF(12, 10), QPointF(12, 20));
+            p.drawLine(QPointF(8, 20), QPointF(16, 20));
+            p.drawEllipse(QPointF(12, 8), 1.5, 1.5);
+            p.drawArc(QRectF(7, 3, 10, 10), 30 * 16, 120 * 16);
+            p.drawArc(QRectF(3, -1, 18, 18), 35 * 16, 110 * 16);
         } else if (n == "close") {
             p.drawLine(QPointF(6, 6), QPointF(18, 18));
             p.drawLine(QPointF(18, 6), QPointF(6, 18));
