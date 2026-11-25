@@ -17,7 +17,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 | Flows | **Tabs + recipes** (as in BitDigger): every tool output is a tab; each tab keeps the chain of steps that made it; recipes are saved JSON chains | Agreed with the owner. A node-graph editor is not planned. |
 | Inputs | Raw IQ (all common sample formats), SigMF, WAV, real-valued files. **Live SDR later** (M6) | Agreed with the owner. |
 | BitDigger hand-off | Bits are written as a file plus a `.bitdigger` view file (row width) and BitDigger is started on it | Agreed with the owner. Keeps the two programs independent. |
-| Extensibility | C++ plugins with the same model as BitDigger (`ITool`, parameters build the dialog) | Python scripting with NumPy is planned (M5), like BitDigger's. |
+| Extensibility | C++ plugins with the same model as BitDigger (`ITool`, parameters build the dialog) | C++ for speed; Python scripting with NumPy (M5), like BitDigger's, for quick experiments. |
 | Tests | Catch2: unit tests on synthetic signals (formats, FFT, filters, resampler, estimators, demodulators, tools) and offscreen GUI tests (open, render, select, run a flow, replay a recipe) | Every estimator and demodulator is checked against known parameters. |
 | License | GPL-3.0-or-later | Same as BitDigger. |
 
@@ -68,7 +68,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 
 ## 4. Milestones
 
-Status: **M0-M4 done**, plus playback and the DVB-S2 / S2X receiver.
+Status: **M0-M5 done**, plus playback and the DVB-S2 / S2X receiver.
 
 | # | Milestone | Content |
 |---|---|---|
@@ -78,7 +78,7 @@ Status: **M0-M4 done**, plus playback and the DVB-S2 / S2X receiver.
 | M3 | Blind analysis | Signal parameters, symbol rate, carrier lines, modulation classifier, burst detection. |
 | M4 | Demodulation and flows | AM, FM, PSK / QAM, FSK, ASK / OOK with bits; recipes; BitDigger hand-off; constellation panel. |
 | M4b | DVB-S2 / S2X | Receiver tool on the `dvbs2rx` library (copied from Kilid with its `ldpc` decoder, `third_party/`): IQ to BBFRAMEs and TS files, symbols tab, bits for BitDigger; the DVB-S2 panel decodes during playback (background thread following the visible window, playback paced by it). Next: GSE / generic stream decapsulation, 64-256APSK, VL-SNR. |
-| M5 | Python scripting | Embedded Python with NumPy (as in BitDigger): console with the signal as a complex64 array, `@sd.tool` Python tools with generated dialogs. |
+| M5 | Python scripting | Embedded Python with NumPy (as in BitDigger): console with the signal as a complex64 array, `@sd.tool` Python tools with generated dialogs (done; interpreter in a module loaded at runtime, private Python in the Windows packages). |
 | M5b | Audio | Listen while playing (AM / FM / SSB demodulated audio, or the IQ itself) through Qt Multimedia. |
 | M6 | Live SDR input | SoapySDR source (RTL-SDR, HackRF, Airspy, USRP, ...): live waterfall, record to SigMF, run recipes on captures. |
 | M7 | More analysis | Cyclic spectrum (SCF) view, OFDM parameters (FFT size and cyclic prefix from autocorrelation), spread-spectrum chip rate, burst-by-burst demodulation with per-burst sync, GMSK / CPM demodulator, AFC for drifting carriers, eye diagram view. |

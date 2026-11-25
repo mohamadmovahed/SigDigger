@@ -104,6 +104,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
     createToolBar();
     createPlaybackBar();
     createDocks();
+    setupPython();
     createStatusBar();
     loadSettings();
     updateActions();

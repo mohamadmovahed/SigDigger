@@ -4,6 +4,7 @@
 
 #include "core/Paths.h"
 #include "core/Units.h"
+#include "gui/ConsolePanel.h"
 #include "gui/ConstellationView.h"
 #include "gui/OpenRawDialog.h"
 #include "gui/Playback.h"
@@ -281,6 +282,7 @@ void MainWindow::buildToolsMenu() {
     connect(m_recipesMenu, &QMenu::aboutToShow, this, [this] { fillRecipesMenu(m_recipesMenu); });
     fillRecipesMenu(m_recipesMenu);
     m_toolsMenu->addAction(m_act["plugins"]);
+    addPythonMenu();
 }
 
 void MainWindow::fillRecipesMenu(QMenu* menu) {
@@ -521,6 +523,10 @@ void MainWindow::createDocks() {
     tabifyDockWidget(m_constellationDock, m_annotationDock);
     m_constellationDock->raise();
     m_reportDock->hide();
+    m_console = new ConsolePanel(this);
+    m_consoleDock = dock(tr("Python Console"), "consoleDock", m_console, Qt::BottomDockWidgetArea);
+    tabifyDockWidget(m_reportDock, m_consoleDock);
+    m_consoleDock->hide();
     connect(m_annotations, &AnnotationPanel::zoomTo, this, [this](SamplePos a, SamplePos b) {
         if (auto* m = currentModel()) {
             const double len = static_cast<double>(b - a);

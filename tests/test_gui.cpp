@@ -26,6 +26,7 @@
 #include "gui/TimeView.h"
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
+#include "python/PythonEngine.h"
 
 #include "core/SignalFile.h"
 #include "dsp/Demod.h"
@@ -560,6 +561,39 @@ TEST_CASE("the DVB-S2 panel decodes what is played") {
     mon->setEnabled(false);
     p->stepForward();
     CHECK_FALSE(mon->busy());
+}
+#endif
+
+#ifdef SIGDIGGER_TEST_MODULE_DIR
+TEST_CASE("Python tools and the console work in the window") {
+    PythonEngine::setModuleDirectory(SIGDIGGER_TEST_MODULE_DIR); // before the window loads the module
+    qputenv("SIGDIGGER_SCRIPT_PATH", SIGDIGGER_TEST_SCRIPTS_DIR);
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.show();
+    REQUIRE(PythonEngine::instance().isAvailable());
+    REQUIRE(w.openFile(path, false));
+    const ITool* power = w.tools().find("python.power_report");
+    REQUIRE(power);
+    REQUIRE(w.runToolWith(*power, defaults(*power), false));
+    REQUIRE(w.waitForJob());
+    CHECK(w.reportText().contains("Mean power"));
+
+    const ITool* decimate = w.tools().find("python.decimate");
+    REQUIRE(decimate);
+    const int before = w.documentCount();
+    REQUIRE(w.runToolWith(*decimate, defaults(*decimate), false));
+    REQUIRE(w.waitForJob());
+    CHECK(w.documentCount() == before + 1);
+
+    auto& py = PythonEngine::instance();
+    CHECK(py.execute("sd.select(10, 30); sd.selection()") == "(10, 30)\n");
+    CHECK(py.execute("s = sd.open_samples(sd.signal().samples(0, 100), name='py'); len(sd.signal())") == "100\n");
+    CHECK(w.documentCount() == before + 2);
+    w.reloadPythonTools(); // tools are replaced, not duplicated
+    CHECK(w.tools().find("python.decimate"));
+    qunsetenv("SIGDIGGER_SCRIPT_PATH");
 }
 #endif
 

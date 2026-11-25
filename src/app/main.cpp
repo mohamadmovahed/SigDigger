@@ -2,6 +2,7 @@
 #include "gui/MainWindow.h"
 #include "gui/Playback.h"
 #include "gui/Theme.h"
+#include "python/PythonEngine.h"
 
 #include <QAction>
 #include <QApplication>
@@ -29,8 +30,22 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption size("size", "Window size for --screenshot, e.g. 1400x900", "WxH", "1400x900");
     const QCommandLineOption waterfall("waterfall", "Start in the waterfall layout");
     const QCommandLineOption windowSeconds("window", "Show a time window of this many seconds (e.g. 0.1)", "seconds");
-    parser.addOptions({shot, size, waterfall, windowSeconds});
+    const QCommandLineOption selfTest("python-self-test", "Check that Python scripting with NumPy works, then exit");
+    parser.addOptions({shot, size, waterfall, windowSeconds, selfTest});
     parser.process(app);
+
+    if (parser.isSet(selfTest)) {
+        sd::PythonEngine::setModuleDirectory(QCoreApplication::applicationDirPath().toUtf8().toStdString());
+        std::string error;
+        if (!sd::PythonEngine::instance().initialize(&error)) {
+            std::fprintf(stderr, "Python is not available: %s\n", error.c_str());
+            return 1;
+        }
+        const std::string out = sd::PythonEngine::instance().execute(
+            "import sys, numpy; print('Python', sys.version.split()[0], 'NumPy', numpy.__version__, 'from', sys.prefix)");
+        std::fputs(out.c_str(), stdout);
+        return out.rfind("Python ", 0) == 0 ? 0 : 1;
+    }
 
     sd::MainWindow window;
     if (parser.isSet(shot)) {

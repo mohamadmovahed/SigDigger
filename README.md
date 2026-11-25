@@ -129,14 +129,15 @@ center frequency in an `auxi` chunk) or raw samples, in any sample format.
 ## Building
 
 Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
-Catch2 v3 is used if installed, otherwise downloaded automatically. There are no other dependencies (the FFT,
+Catch2 v3 is used if installed, otherwise downloaded automatically. Python scripting is optional (see
+[Python scripting](#python-scripting)). There are no other dependencies (the FFT,
 filters and resamplers are part of SigDigger; the DVB-S2 receiver and its LDPC decoder are included in
 `third_party/`, `-DSIGDIGGER_WITH_DVBS2=OFF` leaves them out).
 
 ### Linux (Ubuntu 24.04)
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2
+sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
@@ -161,6 +162,55 @@ build\release\src\app\SigDigger.exe
 `cpack --config build/release/CPackConfig.cmake` creates the installer and a ZIP with the Qt runtime included.
 CI builds both on every push (Actions -> CI -> artifact *SigDigger-windows*) and publishes them as a GitHub
 Release for version tags.
+
+## Python scripting
+
+Tools > Python > Python Console (Ctrl+Shift+P) opens a console with the `sigdigger` module as `sd` and NumPy as
+`np`:
+
+```python
+>>> s = sd.signal(); s                   # current tab
+<sigdigger.Signal 'capture.cf32', 80000000 samples at 20000000.000000 S/s>
+>>> a, b = sd.selection()                 # selected time range (samples), or None
+>>> x = s.samples(a, b - a)               # NumPy complex64 array (at most 2^27 samples per call)
+>>> sd.open_samples(x * np.exp(-2j * np.pi * 0.1 * np.arange(len(x))), name="shifted")   # new tab
+>>> sd.annotate(a, b - a, "burst"); sd.set_band(-50e3, 50e3); sd.set_view(0, 1e6)
+```
+
+Also `sd.band()`, `sd.view()`, `sd.measurements()` (symbol rate, carrier, ... measured on the tab) and
+`sd.select(start, end)`. A tool script (any `*.py` in the `scripts` folder next to SigDigger, in the folder
+opened by Tools > Python > Open Scripts Folder, or in `SIGDIGGER_SCRIPT_PATH`):
+
+```python
+import numpy as np
+import sigdigger as sd
+
+@sd.tool("my.mix", "Frequency Shift", "My Tools", "Moves the selected band to 0 Hz.",
+         params=[sd.Real("shift", "Shift", 0.0, -1e12, 1e12, unit="Hz", fill="band_center")])
+def mix(x, params, ctx):
+    n = np.arange(ctx.start, ctx.start + len(x))
+    y = x * np.exp(-2j * np.pi * params["shift"] / ctx.sample_rate * n)
+    return dict(samples=y, center_frequency=ctx.center_frequency + params["shift"])
+```
+
+Settings: `sd.Int`, `sd.Real` (with a unit and an optional fill from the views: `band_center`, `band_width`,
+`band_low`, `band_high`, `symbol_rate`, `carrier`, `sample_rate`), `sd.Bool`, `sd.Choice`, `sd.Text` and
+`sd.SaveFile`. A tool returns an array (new tab), a string (report), `(array, report)` or a dict with any of
+`samples`, `sample_rate`, `center_frequency`, `complex`, `name`, `report`, `bits` (for BitDigger),
+`measurements` and `annotations`. `ctx` has `start`, `end`, `sample_rate`, `center_frequency`, `complex`,
+`band`, `measurements`, `progress(fraction)` and `cancelled()`. See `scripts/examples.py`; Tools > Python >
+Reload Python Tools picks up changes.
+
+Python tools run in the background like the built-in ones and receive at most 2^27 samples (1 GiB); select a
+part of larger signals. Console commands run on the GUI thread.
+
+Build requirements: Python 3.8+ development files and pybind11 (`apt install python3-dev pybind11-dev
+python3-numpy`, or `pip install pybind11 numpy` on Windows). Without them SigDigger builds without scripting
+(or pass `-DSIGDIGGER_WITH_PYTHON=OFF`). The interpreter is in a separate module (`sigdigger_python.dll` / `.so`
+next to the executable) that is loaded only if Python is installed, so SigDigger also runs on machines without
+Python; scripting then shows as not available. The Windows installer and ZIP include a private Python with NumPy
+(the official embeddable distribution). `SigDigger --python-self-test` checks that scripting and NumPy work.
+With several Pythons installed, choose the one to build against with `-DPython3_EXECUTABLE=/usr/bin/python3.12`.
 
 ## Writing a plugin
 
@@ -207,11 +257,13 @@ src/dsp         FFT, windows, FIR design and filtering, resampler, channel extra
                 demodulator building blocks
 src/plugin_api  Tool / plugin interface (header)
 src/tools       Built-in tools (edit, filter, resample, analysis, demodulation)
-src/gui         Qt Widgets UI: views, panels, tool dialogs, recipes, main window
+src/gui         Qt Widgets UI: views, panels, tool dialogs, recipes, Python console, main window
+src/python      Embedded Python (pybind11 module "sigdigger", loaded at runtime) and Python tools
+scripts         Example Python tool scripts
 src/app         Executable entry point
 plugins/example Example external plugin (Raise to Power N)
 third_party     dvbs2rx (DVB-S2/S2X receiver, from Kilid) and ldpc (LDPC / BCH, from Ldpc); see third_party/README.md
-tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools) and offscreen GUI tests
+tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools, Python) and offscreen GUI tests
 docs            Project plan and screenshots
 ```
 

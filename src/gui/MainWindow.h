@@ -42,6 +42,7 @@ class MeasurementPanel;
 class SignalPanel;
 class AnnotationPanel;
 class ReportPanel;
+class ConsolePanel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -85,6 +86,13 @@ public:
     bool waitForJob(int timeoutMs = 60000);
     /// Writes the current tab's bits to a file (and a .bitdigger view file with the row width).
     bool writeBits(const QString& path, int rowBits, QString* error = nullptr);
+    /// The Python console (works without Python: it then says why scripting is not available).
+    ConsolePanel* console() const { return m_console; }
+    /// Reloads the tools defined in Python scripts (scriptFolders()).
+    void reloadPythonTools();
+    /// Folders searched for tool scripts: "scripts" next to the executable, the user's scripts folder and
+    /// SIGDIGGER_SCRIPT_PATH.
+    static QStringList scriptFolders();
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -177,6 +185,11 @@ private:
     void runSavedRecipe(const QString& path);
     void fillRecipesMenu(QMenu* menu);
 
+    // Python
+    void setupPython();
+    void runPythonScript();
+    void addPythonMenu();
+
     // Jobs
     bool startTask(std::shared_ptr<Task> task);
     void onJobTick();
@@ -225,6 +238,9 @@ private:
     QDockWidget* m_measureDock = nullptr;
     QDockWidget* m_annotationDock = nullptr;
     QDockWidget* m_reportDock = nullptr;
+    ConsolePanel* m_console = nullptr;
+    QDockWidget* m_consoleDock = nullptr;
+    std::vector<std::string> m_pythonToolIds;
 
     QLabel* m_statusHover = nullptr;
     QLabel* m_statusSignal = nullptr;
