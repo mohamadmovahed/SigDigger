@@ -13,6 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(SIGDIGGER_BUILD_TESTS "Build unit tests" ON)
 option(SIGDIGGER_BUILD_GUI "Build the Qt application (off: core, DSP and tools only)" ON)
+option(SIGDIGGER_WITH_DVBS2 "Build the DVB-S2/S2X receiver tool (third_party/dvbs2rx and third_party/ldpc)" ON)
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8 /Zc:__cplusplus)
@@ -27,6 +28,13 @@ if(SIGDIGGER_BUILD_GUI)
 endif()
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON) # core is also linked into plugin modules
+
+if(SIGDIGGER_WITH_DVBS2)
+    # Standalone DVB-S2/S2X receiver library and its LDPC decoder, copied from upstream (third_party/README.md).
+    set(DVBS2RX_LDPC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ldpc" CACHE PATH "ldpc source used by dvbs2rx" FORCE)
+    set(DVBS2RX_BUILD_TESTS OFF CACHE BOOL "dvbs2rx unit tests (GoogleTest)" FORCE)
+    add_subdirectory(third_party/dvbs2rx EXCLUDE_FROM_ALL)
+endif()
 
 add_subdirectory(src/core)
 add_subdirectory(src/dsp)

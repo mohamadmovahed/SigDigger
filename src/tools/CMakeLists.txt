@@ -11,3 +11,9 @@ add_library(sigdigger_tools STATIC
     ToolUtil.h ToolUtil.cpp
 )
 target_link_libraries(sigdigger_tools PUBLIC sigdigger_plugin_api)
+
+if(TARGET dvbs2rx)
+    target_sources(sigdigger_tools PRIVATE Dvbs2Tool.cpp)
+    target_link_libraries(sigdigger_tools PRIVATE dvbs2rx::dvbs2rx)
+    target_compile_definitions(sigdigger_tools PRIVATE SIGDIGGER_HAVE_DVBS2)
+endif()

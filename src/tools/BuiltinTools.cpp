@@ -9,6 +9,9 @@ void registerBuiltinTools(ToolSink& sink) {
     registerEditTools(sink);
     registerAnalysisTools(sink);
     registerDemodTools(sink);
+#ifdef SIGDIGGER_HAVE_DVBS2
+    registerDvbs2Tools(sink);
+#endif
 }
 
 } // namespace sd

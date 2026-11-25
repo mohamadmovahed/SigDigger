@@ -19,6 +19,10 @@ add_executable(core_tests
     test_tools.cpp
 )
 target_link_libraries(core_tests PRIVATE sigdigger_core sigdigger_dsp sigdigger_tools Catch2::Catch2WithMain)
+if(TARGET dvbs2rx)
+    target_sources(core_tests PRIVATE test_dvbs2.cpp)
+    target_link_libraries(core_tests PRIVATE dvbs2rx::dvbs2rx)
+endif()
 catch_discover_tests(core_tests)
 
 if(SIGDIGGER_BUILD_GUI)

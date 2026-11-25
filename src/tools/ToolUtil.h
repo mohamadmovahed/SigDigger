@@ -27,6 +27,8 @@ std::string baudText(double bd);
 void registerEditTools(ToolSink& sink);
 void registerAnalysisTools(ToolSink& sink);
 void registerDemodTools(ToolSink& sink);
+/// DVB-S2 / S2X receiver (only when built with SIGDIGGER_WITH_DVBS2).
+void registerDvbs2Tools(ToolSink& sink);
 
 } // namespace sd
 

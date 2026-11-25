@@ -72,6 +72,7 @@ the selection (band center / width / edges) or from earlier measurements (symbol
 | Resample | Resample to any rate (polyphase, exact for integer rates), Decimate, Interpolate, Resample to N Samples per Symbol |
 | Analysis | Signal Parameters (power, PAPR, DC, IQ imbalance, occupied bandwidth, SNR), **Estimate Symbol Rate**, **Estimate Modulation**, Carrier Analysis (M-th power lines), Detect Bursts |
 | Demodulation | AM, FM (with de-emphasis), **PSK / QAM** (BPSK, QPSK, 8PSK, 16/32/64QAM, 2/4-ASK, OOK; RRC matched filter, Gardner timing, decision-directed carrier loop, Gray or differential decoding), **FSK** (2 / 4 tones), **ASK / OOK** |
+| DVB-S2 / S2X | **DVB-S2 / S2X Receiver**: all DVB-S2 MODCODs and the DVB-S2X MODCODs up to 32APSK, normal and short frames, pilots on/off, CCM/VCM/ACM, single and multiple input streams; frame sync, carrier and timing recovery, LDPC + BCH; writes the transport stream(s) to `.ts`, opens the equalised symbols in a tab and gives TS packets, BBFRAME data fields or whole BBFRAMEs to BitDigger |
 
 ### Blind analysis
 Processing tools (edit, filter, resample, demodulation) stream through their input block by block (64k
@@ -117,7 +118,8 @@ center frequency in an `auxi` chunk) or raw samples, in any sample format.
 
 Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
 Catch2 v3 is used if installed, otherwise downloaded automatically. There are no other dependencies (the FFT,
-filters and resamplers are part of SigDigger).
+filters and resamplers are part of SigDigger; the DVB-S2 receiver and its LDPC decoder are included in
+`third_party/`, `-DSIGDIGGER_WITH_DVBS2=OFF` leaves them out).
 
 ### Linux (Ubuntu 24.04)
 
@@ -196,6 +198,7 @@ src/tools       Built-in tools (edit, filter, resample, analysis, demodulation)
 src/gui         Qt Widgets UI: views, panels, tool dialogs, recipes, main window
 src/app         Executable entry point
 plugins/example Example external plugin (Raise to Power N)
+third_party     dvbs2rx (DVB-S2/S2X receiver, from Kilid) and ldpc (LDPC / BCH, from Ldpc); see third_party/README.md
 tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools) and offscreen GUI tests
 docs            Project plan and screenshots
 ```
