@@ -96,6 +96,7 @@ public:
     /// The backends that can open devices (simulated, SoapySDR, IIO).
     const std::vector<std::unique_ptr<SdrBackend>>& sdrBackends() const { return m_sdrBackends; }
     LivePanel* livePanel() const { return m_livePanel; }
+    ConstellationView* constellationView() const { return m_constellation; }
     /// The current tab's capture (null when the current tab is not live).
     LiveCapture* currentCapture() const;
     /// Copies the selection (or the visible part) of the current tab into a new tab. Returns the index or -1.

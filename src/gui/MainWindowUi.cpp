@@ -441,7 +441,9 @@ void MainWindow::createPlaybackBar() {
     labeled(tr("Window"), m_windowEdit);
     m_speedCombo = new QComboBox(tb);
     m_speedCombo->setEditable(true);
-    m_speedCombo->setToolTip(tr("Playback speed as a multiple of real time (type any value, e.g. 0.02 or 250)"));
+    m_speedCombo->setToolTip(tr("Playback speed as a multiple of real time (type any value, e.g. 0.02 or 250).\n"
+                                "Max: as fast as the views can draw, without skipping any part of the signal."));
+    m_speedCombo->addItem(tr("Max"));
     for (const char* s : {"0.001", "0.01", "0.1", "0.25", "0.5", "1", "2", "5", "10", "100", "1000"}) {
         m_speedCombo->addItem(QStringLiteral("%1x").arg(QString::fromLatin1(s)));
     }
@@ -461,9 +463,16 @@ void MainWindow::createPlaybackBar() {
     });
     auto applySpeed = [this] {
         QString t = m_speedCombo->currentText().trimmed();
+        if (t.compare(tr("Max"), Qt::CaseInsensitive) == 0 || t.compare(QLatin1String("max"), Qt::CaseInsensitive) == 0) {
+            m_playback->setBestEffort(true);
+            QSettings().setValue("play/speed", 0.0); // 0 = Max
+            syncPlaybackBar();
+            return;
+        }
         if (t.endsWith(QLatin1Char('x'))) t.chop(1);
         double x = 0;
         if (parseSI(t.toStdString(), x) && x > 0) {
+            m_playback->setBestEffort(false);
             m_playback->setSpeed(x);
             QSettings().setValue("play/speed", x);
         }
@@ -472,7 +481,7 @@ void MainWindow::createPlaybackBar() {
     connect(m_loopCheck, &QCheckBox::toggled, this, [this](bool on) { m_playback->setLoop(on); });
     connect(m_playback, &PlaybackController::actualSpeedChanged, this, &MainWindow::syncPlaybackBar);
     const double speed = QSettings().value("play/speed", 1.0).toDouble();
-    m_speedCombo->setCurrentText(QString::number(speed, 'g', 6) + QLatin1Char('x'));
+    m_speedCombo->setCurrentText(speed > 0 ? QString::number(speed, 'g', 6) + QLatin1Char('x') : tr("Max"));
     applySpeed();
 }
 
@@ -488,7 +497,10 @@ void MainWindow::syncPlaybackBar() {
         m_windowEdit->setText(QString::fromStdString(formatSI(m->viewLength() / fs, 4)).remove(QLatin1Char(' ')) + QLatin1Char('s'));
     }
     QString actual;
-    if (m_playback->isPlaying() && m_playback->actualSpeed() > 0 && m_playback->actualSpeed() < 0.9 * m_playback->speed()) {
+    if (m_playback->isPlaying() && m_playback->bestEffort()) {
+        actual = m_playback->actualSpeed() > 0 ? tr("   (playing at %1x real time)").arg(m_playback->actualSpeed(), 0, 'g', 3)
+                                               : QString();
+    } else if (m_playback->isPlaying() && m_playback->actualSpeed() > 0 && m_playback->actualSpeed() < 0.9 * m_playback->speed()) {
         actual = tr("   (playing at %1x: the views cannot draw faster)").arg(m_playback->actualSpeed(), 0, 'g', 2);
     }
     m_playPosition->setText(tr("%1 .. %2 of %3%4")

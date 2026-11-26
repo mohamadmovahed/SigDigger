@@ -27,6 +27,7 @@
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
 #include "python/PythonEngine.h"
+#include "gui/ConstellationView.h"
 #include "gui/LivePanel.h"
 #include "sdr/LiveCapture.h"
 
@@ -566,6 +567,50 @@ TEST_CASE("the DVB-S2 panel decodes what is played") {
     CHECK_FALSE(mon->busy());
 }
 #endif
+
+TEST_CASE("Max speed plays as fast as the views draw, skipping nothing; the constellation follows") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    SignalModel* m = w.currentModel();
+    PlaybackController* p = w.playback();
+    p->setWindowSeconds(0.02);
+    REQUIRE(waitIdle(w));
+    ConstellationView* c = w.constellationView();
+    REQUIRE(c->isVisible());
+
+    p->setSpeed(0.0001); // ignored in best effort
+    p->setBestEffort(true);
+    double last = m->viewStart();
+    double maxStep = 0.0;
+    int steps = 0;
+    std::vector<cf> firstPoints;
+    bool constellationMoved = false;
+    QObject::connect(m, &SignalModel::viewChanged, &w, [&] {
+        maxStep = std::max(maxStep, m->viewStart() - last);
+        last = m->viewStart();
+        ++steps;
+    });
+    p->play();
+    QElapsedTimer t;
+    t.start();
+    while (p->isPlaying() && t.elapsed() < 60000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (firstPoints.empty() && c->pointCount() > 0 && m->viewStart() > 0) firstPoints = c->points();
+        if (!firstPoints.empty() && c->points() != firstPoints) constellationMoved = true;
+    }
+    CHECK_FALSE(p->isPlaying());                  // reached the end on its own, far faster than 0.0001x
+    CHECK(m->viewEnd() == Approx(320000));
+    // Steps of about 1/8 window (plus the rounding to whole spectrogram columns): every sample is shown.
+    CHECK(maxStep <= m->viewLength() * 0.15);
+    CHECK(steps >= 100);
+    CHECK(constellationMoved);
+    CHECK(c->pointCount() > 0);
+    p->setBestEffort(false);
+}
 
 TEST_CASE("a live tab follows the receiver, records, takes snapshots and stops") {
     MainWindow w;

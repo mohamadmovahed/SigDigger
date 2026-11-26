@@ -24,8 +24,16 @@ void PlaybackController::setSpeed(double x) {
     m_speed = std::clamp(x, 1e-6, 1e9);
 }
 
+void PlaybackController::setBestEffort(bool on) {
+    m_bestEffort = on;
+    m_due = 0.0;
+    // Best effort checks often whether the views are ready, so a step follows as soon as they are.
+    m_timer->setInterval(on ? 5 : m_interval);
+}
+
 void PlaybackController::setFrameRate(int fps) {
-    m_timer->setInterval(std::max(1, 1000 / std::clamp(fps, 1, 240)));
+    m_interval = std::max(1, 1000 / std::clamp(fps, 1, 240));
+    if (!m_bestEffort) m_timer->setInterval(m_interval);
 }
 
 void PlaybackController::setWindowSeconds(double seconds) {
@@ -127,7 +135,11 @@ void PlaybackController::tick() {
     const double dt = std::min(static_cast<double>(m_clock.restart()) / 1000.0, 0.25);
     const double len = m_model->viewLength();
     // What real time asks for, but never more than a fraction of the window per step.
-    m_due = std::min(m_due + dt * m_speed * m_model->sampleRate(), m_maxStep * len);
+    if (m_bestEffort) {
+        m_due = m_bestEffortStep * len; // a fixed step whenever the views are ready
+    } else {
+        m_due = std::min(m_due + dt * m_speed * m_model->sampleRate(), m_maxStep * len);
+    }
     // While the views are drawing (the current or the next step), wait. What exceeds one step is dropped, so
     // playback runs slower than asked instead of the views falling behind.
     if (!(m_busy && m_busy())) {

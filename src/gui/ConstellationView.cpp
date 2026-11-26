@@ -41,6 +41,10 @@ ConstellationView::ConstellationView(QWidget* parent) : QWidget(parent) {
     layout->addWidget(m_info);
     layout->addStretch(1);
     setMinimumSize(200, 240);
+    m_viewTimer = new QTimer(this);
+    m_viewTimer->setSingleShot(true);
+    m_viewTimer->setInterval(50);
+    connect(m_viewTimer, &QTimer::timeout, this, &ConstellationView::refresh);
     connect(m_step, &QSpinBox::valueChanged, this, &ConstellationView::refresh);
     connect(m_offset, &QSpinBox::valueChanged, this, &ConstellationView::refresh);
 }
@@ -55,12 +59,29 @@ void ConstellationView::setModel(SignalModel* model) {
         connect(timer, &QTimer::timeout, this, &ConstellationView::refresh);
         connect(model, &SignalModel::selectionChanged, timer, qOverload<>(&QTimer::start));
         connect(model, &SignalModel::constellationChanged, this, &ConstellationView::refresh);
+        connect(model, &SignalModel::viewChanged, this, [this] {
+            if (m_model && !m_model->hasSelection()) scheduleRefresh(); // a selection does not move with the view
+        });
         connect(model, &SignalModel::destroyed, timer, &QObject::deleteLater);
     }
     refresh();
 }
 
+void ConstellationView::scheduleRefresh() {
+    if (!isVisible()) {
+        m_dirty = true;
+        return;
+    }
+    if (!m_viewTimer->isActive()) m_viewTimer->start(); // throttle, not debounce: playback changes the view constantly
+}
+
+void ConstellationView::showEvent(QShowEvent* e) {
+    QWidget::showEvent(e);
+    if (m_dirty) refresh();
+}
+
 void ConstellationView::refresh() {
+    m_dirty = false;
     m_points.clear();
     m_fromTool = false;
     if (!m_model || !m_model->source()) {
@@ -75,31 +96,37 @@ void ConstellationView::refresh() {
                             .arg(m_points.size()));
     } else {
         SamplePos a = 0, b = m_model->sampleCount();
-        if (m_model->hasSelection()) {
+        const bool selection = m_model->hasSelection();
+        if (selection) {
             a = m_model->selectionStart();
             b = m_model->selectionEnd();
         } else {
-            a = static_cast<SamplePos>(m_model->viewStart());
-            b = static_cast<SamplePos>(m_model->viewEnd());
+            a = static_cast<SamplePos>(std::max(0.0, m_model->viewStart()));
+            b = static_cast<SamplePos>(std::min(m_model->viewEnd(), static_cast<double>(m_model->sampleCount())));
         }
         const auto step = static_cast<SamplePos>(m_step->value());
-        const SamplePos first = a + static_cast<SamplePos>(m_offset->value());
+        SamplePos first = a + static_cast<SamplePos>(m_offset->value());
         const std::uint64_t available = first < b ? (b - first + step - 1) / step : 0;
         const std::uint64_t n = std::min<std::uint64_t>(available, kMaxPoints);
-        std::vector<cf> buf;
-        if (step == 1) {
-            buf = m_model->source()->readVector(first, static_cast<std::size_t>(n));
-            m_points = std::move(buf);
-        } else {
-            for (std::uint64_t i = 0; i < n; ++i) {
-                cf v;
-                if (m_model->source()->read(first + i * step, &v, 1) == 1) m_points.push_back(v);
-            }
+        // The selection shows its start; the moving window its newest part (the end), keeping the symbol phase.
+        if (!selection && available > n) first += (available - n) * step;
+        // Read in blocks and keep every step-th sample (one read per point would be slow during playback).
+        const std::uint64_t span = n == 0 ? 0 : (n - 1) * step + 1;
+        std::vector<cf> block(static_cast<std::size_t>(std::min<std::uint64_t>(span, 1 << 18)));
+        m_points.reserve(static_cast<std::size_t>(n));
+        for (std::uint64_t done = 0; done < span && m_points.size() < n;) {
+            const auto len = static_cast<std::size_t>(std::min<std::uint64_t>(block.size(), span - done));
+            const std::size_t got = m_model->source()->read(first + done, block.data(), len);
+            if (got == 0) break;
+            // Points are at offsets 0, step, 2 step, ... from `first`.
+            std::uint64_t k = (done + step - 1) / step * step;
+            for (; k < done + got && m_points.size() < n; k += step) m_points.push_back(block[static_cast<std::size_t>(k - done)]);
+            done += got;
         }
         m_info->setText(tr("%1 samples of the %2%3")
                             .arg(m_points.size())
-                            .arg(m_model->hasSelection() ? tr("selection") : tr("visible range"))
-                            .arg(available > n ? tr(" (first %1)").arg(n) : QString()));
+                            .arg(selection ? tr("selection") : tr("visible range"))
+                            .arg(available > n ? (selection ? tr(" (first %1)") : tr(" (newest %1)")).arg(n) : QString()));
     }
     update();
 }

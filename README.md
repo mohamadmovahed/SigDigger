@@ -41,8 +41,9 @@ All views of a tab share one time range, frequency range, selection and cursor:
   64-65536, seven windows, six color maps, automatic or manual color scale.
 - **Time plot**: I and Q, magnitude, phase or instantaneous frequency; min/max envelope when zoomed out, samples
   when zoomed in.
-- **Constellation**: the selected samples (every N-th from an offset, to look at the symbol instants) or the
-  symbols a demodulator recovered.
+- **Constellation**: the selected samples, or without a selection the newest 20 000 samples of the visible window
+  (every N-th from an offset, to look at the symbol instants), or the symbols a demodulator recovered. It follows
+  the window during playback and live reception.
 - **Measurements**: cursor time and frequency, selection duration, band edges, center and width, and **period
   cursors**: the selection is divided into N parts; stretch it until the lines fall on symbol boundaries and read
   the symbol rate.
@@ -50,7 +51,10 @@ All views of a tab share one time range, frequency range, selection and cursor:
 
 **Playback** (Play menu and the second toolbar): the views show a time window of a chosen length (`Window`,
 e.g. `100m` for 100 ms) and **Play** (`Space`) moves it through the recording at a chosen speed, given as a
-multiple of real time (`0.01x` ... `1000x`, or any value typed in), optionally in a loop. `Page Up` / `Page Down`
+multiple of real time (`0.01x` ... `1000x`, or any value typed in), optionally in a loop. **Max** plays at best
+effort instead: the window moves by 1/8 of its length each time the views (and the DVB-S2 panel, when it decodes)
+have drawn the last step, so playback is as fast as the computer allows, stays smooth and never skips any part of
+the signal, whether that is slower or faster than real time; the toolbar shows the speed reached. `Page Up` / `Page Down`
 step one window back / forward, `Home` goes to the start. While playing, the spectrogram and time plot draw the
 next step ahead (only the columns that scroll in, the spectrogram on all cores) and the window moves when that
 picture is ready, so the views never show undrawn parts. When a recording is too fast to draw in real time (e.g.

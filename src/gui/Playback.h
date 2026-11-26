@@ -28,6 +28,14 @@ public:
     /// Speed as a multiple of real time (1 = the window moves by one second of signal per second).
     double speed() const { return m_speed; }
     void setSpeed(double x);
+    /// Best effort ("Max"): ignore the speed and move as fast as the views (and the DVB-S2 decoder, see
+    /// setBusyCheck) can draw, one step of bestEffortStep() x the window at a time. No part of the signal is
+    /// skipped; how fast that is depends on the computer, not on real time.
+    bool bestEffort() const { return m_bestEffort; }
+    void setBestEffort(bool on);
+    /// Step of best-effort playback as a fraction of the window (default 1/8: smooth, every sample shown).
+    double bestEffortStep() const { return m_bestEffortStep; }
+    void setBestEffortStep(double fraction) { m_bestEffortStep = fraction > 0 ? (fraction < 1 ? fraction : 1.0) : 0.125; }
     bool loop() const { return m_loop; }
     void setLoop(bool on) { m_loop = on; }
     /// Samples per step unit (a spectrogram column); 0 = no rounding.
@@ -74,6 +82,9 @@ private:
     QElapsedTimer m_clock;
     bool m_playing = false;
     double m_speed = 1.0;
+    bool m_bestEffort = false;
+    double m_bestEffortStep = 0.125;
+    int m_interval = 33;
     bool m_loop = false;
     double m_carry = 0.0; ///< fraction of a step not applied yet
     std::function<double()> m_quantum;
