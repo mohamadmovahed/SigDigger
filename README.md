@@ -243,6 +243,88 @@ Python; scripting then shows as not available. The Windows installer and ZIP inc
 (the official embeddable distribution). `SigDigger --python-self-test` checks that scripting and NumPy work.
 With several Pythons installed, choose the one to build against with `-DPython3_EXECUTABLE=/usr/bin/python3.12`.
 
+## AI agents (MCP) and AI Chat
+
+AI agents can analyse the signals open in SigDigger: ask Claude Code, Codex, Gemini CLI, LM Studio or any other
+[Model Context Protocol](https://modelcontextprotocol.io) client "what is in this recording?" and it uses
+SigDigger's own tools to find out (spectrum, bursts, symbol rate, modulation, demodulation) and quotes sample
+positions and frequencies so you can check them. Or use the built-in **AI Chat** (View > AI Chat), which needs no
+other program.
+
+1. **View > AI Agents (MCP)** (Ctrl+Shift+M) and tick **Allow AI agents to use SigDigger**. It is off until you
+   switch it on.
+2. Register the `sigdigger-mcp` program (installed next to SigDigger) once in your client. The panel shows the
+   exact commands with the right path, e.g.
+
+   ```
+   claude mcp add sigdigger -- /path/to/sigdigger-mcp
+   codex mcp add sigdigger -- /path/to/sigdigger-mcp
+   gemini mcp add sigdigger /path/to/sigdigger-mcp
+   ```
+
+   or, in clients configured with JSON (Claude Desktop, Cursor, LM Studio, ...):
+   `{"mcpServers": {"sigdigger": {"command": "/path/to/sigdigger-mcp"}}}`.
+3. Ask the agent about your signals. It works on the open tabs (recordings, tool outputs, live captures) and sees
+   your visible window, selection, band, measurements and annotations.
+
+**What agents may see** is your choice, enforced by SigDigger whatever the client or model does:
+*Statistics only* (power, spectra, estimates, burst positions and tool reports, never IQ samples or demodulated
+bits), *Limited raw samples* (default: up to 4096 samples or bits per call, optionally only from your selection)
+or *Full access*. Untick *Allow analysis tool reports* to hide reports that may quote decoded content. Every call
+is listed in the panel's activity log with its arguments and result; **Cancel Running Calls** stops them.
+
+Tools to look at the signals (they change nothing):
+
+| Tool | What it does |
+|---|---|
+| `list_tabs`, `tab_summary` | open tabs: sample rate, center frequency, length, live or not, window, selection, band, measurements, annotations, demodulated bits |
+| `spectrum` | Welch PSD of a range: noise floor, strongest bin, occupied band, SNR, every signal standing out of the noise (edges, width, level, RF frequency), coarse spectrum |
+| `signal_statistics` | mean / peak power, crest factor, DC offset, I/Q imbalance, clipping, power profile over time |
+| `find_bursts` | energy detector: bursts with start, length, power, SNR; typical durations and repetition |
+| `read_samples`, `read_bits` | raw IQ samples (optionally decimated, I/Q or magnitude/phase) and demodulated bits, within the data policy |
+| `list_analysis_tools`, `run_analysis_tool` | SigDigger's tools (filters, channel extraction, resampling, signal parameters, symbol rate, carrier, modulation classifier, demodulators, DVB-S2, plugins, Python tools) with a time range and a band, returning reports, measurements, annotations and a summary of the output |
+
+Ranges are given as samples (`start`/`length`), seconds (`start_time`/`duration`, SI suffixes allowed: `"20m"`),
+the user's selection or the visible window; bands as baseband Hz (`band_low`/`band_high`).
+
+Actions, so the agent can show you what it found; each needs your permission, set per kind in the panel:
+
+| Kind (default) | Actions |
+|---|---|
+| Change the view (*Allow*) | `switch_tab`; `set_view` (time window, frequency range); `select` (time range and/or band); `annotate`; `playback` (play / pause / rewind, speed or max, window) |
+| Open tabs, signal info (*Ask me*) | `open_tool_output` (run a tool and open its output as a new tab, recorded in the tab's recipe); `set_signal_info` (correct sample rate / center frequency) |
+| Add Python tools (*Ask me*, always) | `add_python_tool`: saves `agent_<name>.py` in your scripts folder and loads it into the Tools menu; you see the code before it is saved |
+
+With *Ask me*, the request appears at the top of the AI Agents panel: **Allow**, **Deny**, or **Always Allow** for
+that kind. *Never* refuses without asking. Tabs an agent opens say so in their origin, and their recipe replays
+the steps without an AI.
+
+`sigdigger-mcp` talks MCP over stdin/stdout and forwards tool calls to the running SigDigger over a local socket
+only your user account can open. **Over HTTP:** tick *Also serve MCP over HTTP* (port 8765 by default; this
+computer only unless you allow others); every request needs the access token shown there, e.g.
+`claude mcp add --transport http sigdigger http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"`.
+**Headless:** `sigdigger-mcp --headless` serves the same tools without the window, for scripts and servers: the
+agent opens files with `open_file` (only inside `--root`; for raw files it can give `format`, `sample_rate` and
+`center_frequency`), and the command line sets what is allowed: `--policy stats|limited[:SAMPLES]|full`,
+`--no-reports`, `--allow none|view|view,create`, `--plugins DIR`, `--http PORT`. `sigdigger-mcp --help` lists
+everything.
+
+### AI Chat
+
+**View > AI Chat** (Ctrl+Shift+I) talks with a model inside SigDigger, using the same tools, data policy,
+permissions and activity log as MCP clients.
+
+- **Anthropic (Claude):** an API key (or `ANTHROPIC_API_KEY`); `claude-opus-5-5` by default, with an effort
+  setting, automatic fallback when a safety classifier declines, and prompt caching.
+- **OpenAI-compatible:** OpenAI, or a local server such as Ollama (`http://localhost:11434/v1`) or LM Studio
+  (`http://localhost:1234/v1`) with the model name it serves. Small local models handle a few tool calls; larger
+  ones longer investigations.
+
+The panel says where your questions and tool results go. Each question may use up to *Tool calls per question*
+tools (40 by default). **Stop** ends a request; **New Chat** forgets the conversation. "sample N" and "samples
+A-B" in answers are links that select that time range. The API key is kept for the session unless you tick
+*Remember* (stored unencrypted in SigDigger's settings).
+
 ## Writing a plugin
 
 A plugin is a shared library with two exported functions (see `src/plugin_api/SigDiggerPlugin.h`); SigDigger
@@ -290,12 +372,14 @@ src/plugin_api  Tool / plugin interface (header)
 src/tools       Built-in tools (edit, filter, resample, analysis, demodulation)
 src/gui         Qt Widgets UI: views, panels, tool dialogs, recipes, Python console, main window
 src/sdr         Live SDR input (no Qt): devices (simulated, SoapySDR, libiio), ring-buffer live signal, SigMF recording
+src/agent       AI agents: agent tools, MCP server (local socket and HTTP), AI Chat client (Qt Core / Network only)
+src/mcp_bridge  sigdigger-mcp: the stdio MCP server clients start (forwards to SigDigger, or --headless)
 src/python      Embedded Python (pybind11 module "sigdigger", loaded at runtime) and Python tools
 scripts         Example Python tool scripts
 src/app         Executable entry point
 plugins/example Example external plugin (Raise to Power N)
 third_party     dvbs2rx (DVB-S2/S2X receiver, from Kilid) and ldpc (LDPC / BCH, from Ldpc); see third_party/README.md
-tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools, live capture, Python) and offscreen GUI tests
+tests           Catch2 unit tests (formats, DSP, analysis, demodulation, tools, live capture, Python, AI agents / MCP) and offscreen GUI tests
 docs            Project plan and screenshots
 ```
 

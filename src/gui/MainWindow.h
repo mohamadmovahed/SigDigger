@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "agent/AgentTools.h"
 #include "core/Job.h"
 #include "core/SignalFile.h"
 #include "gui/SignalView.h"
@@ -43,12 +44,17 @@ class SignalPanel;
 class AnnotationPanel;
 class ReportPanel;
 class ConsolePanel;
+class AgentPanel;
+class ChatPanel;
+namespace agent {
+class AgentServer;
+}
 class LiveCapture;
 class LivePanel;
 class SdrBackend;
 struct SdrSettings;
 
-class MainWindow : public QMainWindow {
+class MainWindow : public QMainWindow, public agent::Workspace {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
@@ -106,6 +112,19 @@ public:
     /// Moves the view of the current live tab to the newest samples (normally done by a timer).
     void followLive();
 
+    // ---- AI agents (MCP and the AI Chat): this window is their workspace ----
+    std::vector<agent::TabSnapshot> tabs() const override;
+    std::vector<const ITool*> analysisTools() const override;
+    agent::DataPolicy policy() const override;
+    std::variant<agent::CallResult, agent::ActionRequest> prepareAction(const QString& name, const QJsonObject& args) override;
+    void requestApproval(int callId, const agent::ActionRequest& request, std::function<void(bool, QString)> answer) override;
+    void withdrawApproval(int callId) override;
+    agent::AgentServer* agentServer() const { return m_agentServer.get(); }
+    AgentPanel* agentPanel() const { return m_agentPanel; }
+    ChatPanel* chatPanel() const { return m_chatPanel; }
+    /// Shows the tab with this agent id; false when it is gone.
+    bool showAgentTab(int agentId);
+
     /// The Python console (works without Python: it then says why scripting is not available).
     ConsolePanel* console() const { return m_console; }
     /// Reloads the tools defined in Python scripts (scriptFolders()).
@@ -134,6 +153,7 @@ private:
         std::map<std::string, double> measurements;
         QString report;
         bool infoEdited = false; ///< sample rate / center frequency set by the user (saved for the file)
+        int agentId = 0;         ///< stable tab id for AI agents
         std::shared_ptr<LiveCapture> live; ///< live tabs: the running (or stopped) capture
         bool follow = true;                ///< live: the view follows the newest samples
         double liveWindow = 0.0;           ///< live: wanted view length (samples)
@@ -214,6 +234,9 @@ private:
     void createLiveDock();
     void stopLive();
 
+    // AI agents
+    void createAgentPanel();
+
     // Python
     void setupPython();
     void runPythonScript();
@@ -270,6 +293,13 @@ private:
     ConsolePanel* m_console = nullptr;
     QDockWidget* m_consoleDock = nullptr;
     std::vector<std::string> m_pythonToolIds;
+    std::unique_ptr<agent::AgentServer> m_agentServer;
+    AgentPanel* m_agentPanel = nullptr;
+    QDockWidget* m_agentDock = nullptr;
+    ChatPanel* m_chatPanel = nullptr;
+    QDockWidget* m_chatDock = nullptr;
+    QLabel* m_agentStatus = nullptr;
+    int m_nextAgentId = 1;
     std::vector<std::unique_ptr<SdrBackend>> m_sdrBackends;
     LivePanel* m_livePanel = nullptr;
     QDockWidget* m_liveDock = nullptr;

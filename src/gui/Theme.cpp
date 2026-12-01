@@ -521,6 +521,13 @@ private:
                 p.drawPolygon(QPolygonF({{20, 6}, {13, 12}, {20, 18}}));
                 p.drawPolygon(QPolygonF({{12, 6}, {5, 12}, {12, 18}}));
             }
+        } else if (n == "chat") {
+            p.drawRoundedRect(QRectF(4, 5, 16, 11), 3, 3);
+            p.drawPolyline(QPolygonF({{8, 16}, {7, 20}, {12, 16}}));
+            p.setBrush(color);
+            p.drawEllipse(QPointF(8.5, 10.5), 1.0, 1.0);
+            p.drawEllipse(QPointF(12, 10.5), 1.0, 1.0);
+            p.drawEllipse(QPointF(15.5, 10.5), 1.0, 1.0);
         } else if (n == "antenna") {
             p.drawLine(QPointF(12, 10), QPointF(12, 20));
             p.drawLine(QPointF(8, 20), QPointF(16, 20));

@@ -57,3 +57,12 @@ if(SIGDIGGER_WITH_PYTHON)
     target_compile_definitions(python_module_tests PRIVATE SIGDIGGER_MODULE_DIR="${CMAKE_BINARY_DIR}/src/app")
     catch_discover_tests(python_module_tests DISCOVERY_MODE PRE_TEST)
 endif()
+
+if(SIGDIGGER_BUILD_GUI)
+    # AI agent access: tools, MCP protocol, the sigdigger-mcp bridge (to a running server and headless), HTTP, chat.
+    add_executable(agent_tests test_agent.cpp)
+    target_link_libraries(agent_tests PRIVATE sigdigger_agent sigdigger_tools Catch2::Catch2)
+    target_compile_definitions(agent_tests PRIVATE SIGDIGGER_MCP_BRIDGE="$<TARGET_FILE:sigdigger_mcp>")
+    add_dependencies(agent_tests sigdigger_mcp)
+    catch_discover_tests(agent_tests)
+endif()

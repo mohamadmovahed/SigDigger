@@ -69,7 +69,7 @@ carrier, modulation) and demodulation to bits. It is the signal-side companion o
 
 ## 4. Milestones
 
-Status: **M0-M6 done** (except M5b), plus playback and the DVB-S2 / S2X receiver.
+Status: **M0-M6b done** (except M5b), plus playback and the DVB-S2 / S2X receiver.
 
 | # | Milestone | Content |
 |---|---|---|
@@ -82,6 +82,7 @@ Status: **M0-M6 done** (except M5b), plus playback and the DVB-S2 / S2X receiver
 | M5 | Python scripting | Embedded Python with NumPy (as in BitDigger): console with the signal as a complex64 array, `@sd.tool` Python tools with generated dialogs (done; interpreter in a module loaded at runtime, private Python in the Windows packages). |
 | M5b | Audio | Listen while playing (AM / FM / SSB demodulated audio, or the IQ itself) through Qt Multimedia. |
 | M6 | Live SDR input | Done: SoapySDR and libiio (AD9361 family) backends plus a simulated receiver (`src/sdr`, no Qt); live tab over a ring buffer with fixed sample positions (views follow the newest samples like playback), tuning and gain while receiving, SigMF recording on its own thread, snapshots for tools and recipes. Next: more device settings (sensor readouts, DC / IQ correction), recording triggers (burst / time), Windows packages with SoapySDR and libiio. |
+| M6b | AI agents | Done: MCP server (as in BitDigger 0.4) with signal tools (spectrum, statistics, bursts, raw samples / bits within the user's data policy, every SigDigger tool with a time range and band) and actions with the user's permission (view, selection, annotations, playback, tool output tabs, signal info, Python tools); `sigdigger-mcp` stdio bridge and headless mode; MCP over HTTP with a token; in-app AI Chat (Anthropic or OpenAI-compatible). |
 | M7 | More analysis | Cyclic spectrum (SCF) view, OFDM parameters (FFT size and cyclic prefix from autocorrelation), spread-spectrum chip rate, burst-by-burst demodulation with per-burst sync, GMSK / CPM demodulator, AFC for drifting carriers, eye diagram view. |
 | M8 | Release 1.0 | Performance (SIMD FFT / filters or optional FFTW, parallel spectrogram columns), user documentation, more file formats (SigMF archives, `.complex16u` etc.). |
 

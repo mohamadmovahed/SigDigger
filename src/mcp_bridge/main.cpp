@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// sigdigger-mcp: the Model Context Protocol server that AI clients start (stdio transport). It answers the
+// protocol itself and forwards tool calls to the running SigDigger over a local socket, so agents work on the
+// tabs the user has open. Register it in a client, e.g.  claude mcp add sigdigger -- /path/to/sigdigger-mcp
+
+#include "agent/AgentServer.h"
+#include "agent/McpHttpServer.h"
+#include "agent/McpServer.h"
+#include "mcp_bridge/Headless.h"
+
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QElapsedTimer>
+#include <QLocalSocket>
+#include <QTimer>
+
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <set>
+#include <string>
+#include <thread>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+using namespace sd::agent;
+
+namespace {
+
+void writeLine(const QByteArray& line) {
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+void writeMessage(const QJsonObject& m) {
+    writeLine(QJsonDocument(m).toJson(QJsonDocument::Compact));
+}
+QString idKey(const QJsonValue& id) {
+    return id.isString() ? QStringLiteral("s:") + id.toString() : QStringLiteral("n:") + QString::number(id.toDouble(), 'g', 17);
+}
+
+const QString kNotRunning = QStringLiteral(
+    "SigDigger is not running, or AI agent access is switched off. Ask the user to open SigDigger and switch on "
+    "AI agent access (View > AI Agents, \"Allow AI agents to use SigDigger\"), then try again.");
+
+class Bridge {
+public:
+    Bridge()
+        : m_mcp(QStringLiteral("sigdigger"), writeMessage, [this](const QJsonObject& r) { forward(r); },
+                [this](const QJsonValue& id) { cancel(id); }) {
+        QObject::connect(&m_socket, &QLocalSocket::readyRead, &m_socket, [this] { fromApp(); });
+        QObject::connect(&m_socket, &QLocalSocket::disconnected, &m_socket, [this] { lost(); });
+    }
+    void fromClient(const QByteArray& line) { m_mcp.handleLine(line); }
+    QObject* context() { return &m_socket; }
+    bool idle() const { return m_pending.empty(); }
+
+private:
+    bool ensureConnected() {
+        if (m_socket.state() == QLocalSocket::ConnectedState) return true;
+        m_socket.abort();
+        m_socket.connectToServer(agentSocketName());
+        return m_socket.waitForConnected(2000);
+    }
+    void forward(const QJsonObject& request) {
+        const QJsonValue id = request.value("id");
+        if (!ensureConnected()) {
+            writeMessage(McpServer::toolResult(id, kNotRunning, true));
+            return;
+        }
+        m_pending.insert(idKey(id));
+        m_pendingIds.push_back(id);
+        m_socket.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        m_socket.flush();
+    }
+    void cancel(const QJsonValue& id) {
+        if (m_socket.state() != QLocalSocket::ConnectedState) return;
+        const QJsonObject n{{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", QJsonObject{{"requestId", id}}}};
+        m_socket.write(QJsonDocument(n).toJson(QJsonDocument::Compact) + '\n');
+        m_socket.flush();
+    }
+    void fromApp() {
+        m_buffer += m_socket.readAll();
+        qsizetype nl;
+        while ((nl = m_buffer.indexOf('\n')) >= 0) {
+            const QByteArray line = m_buffer.left(nl).trimmed();
+            m_buffer.remove(0, nl + 1);
+            if (line.isEmpty()) continue;
+            const QJsonObject m = QJsonDocument::fromJson(line).object();
+            if (m.contains("id") && !m.contains("method")) m_pending.erase(idKey(m.value("id")));
+            writeLine(line); // responses and progress notifications go to the client as they are
+        }
+    }
+    void lost() {
+        m_buffer.clear();
+        for (const QJsonValue& id : m_pendingIds) {
+            if (m_pending.count(idKey(id)))
+                writeMessage(McpServer::toolResult(id, QStringLiteral("SigDigger closed the connection (it quit, or "
+                                                                      "agent access was switched off)."), true));
+        }
+        m_pending.clear();
+        m_pendingIds.clear();
+    }
+
+    QLocalSocket m_socket;
+    McpServer m_mcp;
+    QByteArray m_buffer;
+    std::set<QString> m_pending;
+    std::vector<QJsonValue> m_pendingIds;
+};
+
+/// Reads stdin lines on a thread and hands them to `handle` on the main thread. At the end of input it quits once
+/// `idle()` says no answer is pending (at most a minute later).
+template <typename F, typename Idle>
+void readStdin(QObject* context, F handle, Idle idle) {
+    std::thread([context, handle, idle] {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            QMetaObject::invokeMethod(context, [handle, l = QByteArray::fromStdString(line)] { handle(l); }, Qt::QueuedConnection);
+        }
+        QMetaObject::invokeMethod(context, [idle] {
+            auto* timer = new QTimer(QCoreApplication::instance());
+            auto* clock = new QElapsedTimer;
+            clock->start();
+            QObject::connect(timer, &QTimer::timeout, [idle, clock] {
+                if (idle() || clock->elapsed() > 60000) QCoreApplication::quit();
+            });
+            timer->start(20);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+int runHeadless(int argc, char** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    QCoreApplication app(argc, argv);
+    QStringList args = QCoreApplication::arguments().mid(1);
+    sd::headless::Options options;
+    if (const QString e = sd::headless::parseOptions(args, options); !e.isEmpty()) {
+        std::fprintf(stderr, "%s\n", e.toLocal8Bit().constData());
+        return 2;
+    }
+    int httpPort = -1;
+    if (const qsizetype i = args.indexOf(QStringLiteral("--http")); i >= 0) httpPort = args.value(i + 1).toInt();
+    sd::headless::Workspace workspace(options);
+    for (const QString& f : options.files) {
+        QString error;
+        if (!workspace.openFile(f, {}, &error)) std::fprintf(stderr, "sigdigger-mcp: cannot open %s: %s\n", f.toLocal8Bit().constData(), error.toLocal8Bit().constData());
+    }
+    AgentServer server(workspace);
+    if (httpPort >= 0) {
+        QString token = qEnvironmentVariable("SIGDIGGER_MCP_TOKEN");
+        if (token.size() < 16) token = McpHttpServer::newToken();
+        QString error;
+        if (!server.http()->start(static_cast<quint16>(httpPort), false, token, &error)) {
+            std::fprintf(stderr, "sigdigger-mcp: HTTP: %s\n", error.toLocal8Bit().constData());
+            return 1;
+        }
+        std::fprintf(stderr, "sigdigger-mcp (headless): MCP at http://127.0.0.1:%d/mcp\nAuthorization: Bearer %s\n",
+                     server.http()->port(), token.toLocal8Bit().constData());
+        std::fflush(stderr);
+        return app.exec();
+    }
+    const int session = server.openSession(writeMessage, QStringLiteral("stdio"));
+    readStdin(&server, [&server, session](const QByteArray& line) { server.sessionLine(session, line); },
+              [&server] { return server.pendingCalls() == 0; });
+    const int rc = app.exec();
+    std::fflush(stdout);
+    std::_Exit(rc);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--version") {
+            std::printf("sigdigger-mcp %s\n", SIGDIGGER_VERSION);
+            return 0;
+        }
+        if (a == "--help" || a == "-h") {
+            std::printf("sigdigger-mcp: MCP server (stdio) that lets AI agents analyse the data open in SigDigger.\n"
+                        "Start SigDigger and switch on AI agent access, then register this program in an MCP client,\n"
+                        "e.g.  claude mcp add sigdigger -- %s\n\n%s", argv[0],
+                        sd::headless::usage().toLocal8Bit().constData());
+            return 0;
+        }
+    }
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) headless = headless || std::string(argv[i]) == "--headless";
+    if (headless) return runHeadless(argc, argv);
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    QCoreApplication app(argc, argv);
+    Bridge bridge;
+    // stdin is read on a thread (no portable way to watch it in the event loop on Windows).
+    readStdin(bridge.context(), [&bridge](const QByteArray& l) { bridge.fromClient(l); }, [&bridge] { return bridge.idle(); });
+    const int rc = app.exec();
+    std::fflush(stdout);
+    std::_Exit(rc); // the stdin thread may still be blocked in getline
+}

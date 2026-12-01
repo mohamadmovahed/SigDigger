@@ -28,6 +28,9 @@
 #include "gui/ToolRegistry.h"
 #include "python/PythonEngine.h"
 #include "gui/ConstellationView.h"
+#include "agent/AgentServer.h"
+#include "gui/AgentPanel.h"
+#include "gui/ChatPanel.h"
 #include "gui/LivePanel.h"
 #include "sdr/LiveCapture.h"
 
@@ -45,6 +48,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <optional>
 #include <QTimer>
 
 #include <cmath>
@@ -610,6 +615,82 @@ TEST_CASE("Max speed plays as fast as the views draw, skipping nothing; the cons
     CHECK(constellationMoved);
     CHECK(c->pointCount() > 0);
     p->setBestEffort(false);
+}
+
+TEST_CASE("AI agents work on the window's tabs with the user's permission") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    agent::AgentServer* server = w.agentServer();
+    REQUIRE(server);
+    auto callSync = [&](const QString& name, const QJsonObject& args, bool approve = true) {
+        std::optional<agent::CallResult> result;
+        server->callTool(name, args, [&](const agent::CallResult& r) { result = r; });
+        QElapsedTimer t;
+        t.start();
+        while (!result && t.elapsed() < 30000) {
+            if (w.agentPanel()->pendingApprovals() > 0) w.agentPanel()->answerFirst(approve);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        REQUIRE(result);
+        return *result;
+    };
+
+    // Snapshots of the tabs: what the agents read.
+    const auto tabs = w.tabs();
+    REQUIRE(tabs.size() == 1);
+    CHECK(tabs[0].current);
+    CHECK(tabs[0].info.sampleRate == 1e6);
+    agent::CallResult r = callSync("list_tabs", {});
+    CHECK(r.text.contains("tab 1 (current)"));
+    r = callSync("spectrum", {{"bins", 0}});
+    INFO(r.text.toStdString());
+    CHECK(r.text.contains("Strongest bin: -10.6 dB at -300.049 kHz")); // the test signal's tone
+
+    // View actions are allowed by default and change the views.
+    SignalModel* m = w.currentModel();
+    r = callSync("select", {{"start", 1000}, {"length", 5000}, {"band_low", "50k"}, {"band_high", "150k"}});
+    INFO(r.text.toStdString());
+    CHECK_FALSE(r.isError);
+    CHECK(m->selectionStart() == 1000);
+    CHECK(m->selectionEnd() == 6000);
+    CHECK(m->hasBand());
+    CHECK(m->bandLow() == 50e3);
+    r = callSync("annotate", {{"start", 2000}, {"length", 100}, {"label", "found it"}});
+    CHECK_FALSE(r.isError);
+    REQUIRE(m->annotations().size() >= 1);
+    CHECK(m->annotations().back().label == "found it");
+    r = callSync("set_view", {{"start_time", 0.01}, {"duration", "5m"}});
+    CHECK_FALSE(r.isError);
+    CHECK(m->viewStart() == Approx(10000));
+    CHECK(m->viewLength() == Approx(5000));
+
+    // Opening a tab asks the user: declined, then allowed.
+    const QJsonObject demod{{"tool", "demod.psk"}, {"band_low", "50k"}, {"band_high", "150k"},
+                            {"params", QJsonObject{{"mod", "QPSK"}, {"rate", "125k"}, {"carrier", "100k"}}}};
+    r = callSync("open_tool_output", demod, false);
+    CHECK(r.isError);
+    CHECK(w.documentCount() == 1);
+    r = callSync("open_tool_output", demod, true);
+    INFO(r.text.toStdString());
+    CHECK_FALSE(r.isError);
+    CHECK(r.text.contains("Opened tab 2"));
+    REQUIRE(w.documentCount() == 2);
+    CHECK(w.currentIndex() == 1);
+    CHECK(w.currentBits());
+    CHECK(w.currentRecipe().size() == 1); // recorded as a recipe step
+    r = callSync("read_bits", {{"length", 32}});
+    CHECK_FALSE(r.isError);
+
+    // The chat panel's sample links select in the current tab.
+    w.setCurrentDocument(0);
+    emit w.chatPanel()->selectSamples(300, 200);
+    CHECK(w.currentModel()->selectionStart() == 300);
+    CHECK(w.currentModel()->selectionEnd() == 500);
+    CHECK(ChatPanel::linkify("see samples 10-20 and `samples 1-2`").contains("(sd://samples/10/20)"));
+    CHECK_FALSE(ChatPanel::linkify("`samples 1-2`").contains("sd://"));
 }
 
 TEST_CASE("a live tab follows the receiver, records, takes snapshots and stops") {

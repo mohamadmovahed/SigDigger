@@ -5,6 +5,7 @@
 #include "core/Paths.h"
 #include "core/Units.h"
 #include "gui/ConstellationView.h"
+#include "agent/AgentServer.h"
 #include "gui/LivePanel.h"
 #include "gui/OpenRawDialog.h"
 #include "gui/Playback.h"
@@ -107,6 +108,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
     createPlaybackBar();
     createDocks();
     setupPython();
+    createAgentPanel();
     createStatusBar();
     loadSettings();
     updateActions();
@@ -114,6 +116,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_tools(std::make
 }
 
 MainWindow::~MainWindow() {
+    m_agentServer.reset(); // stop agent calls before the tabs go away
     if (m_task) m_task->control->cancel();
     if (m_jobThread.joinable()) m_jobThread.join();
     m_playback->setModel(nullptr);
@@ -181,6 +184,7 @@ void MainWindow::applyDisplaySettings(SignalModel* model) {
 }
 
 int MainWindow::addDocument(std::unique_ptr<Document> doc) {
+    doc->agentId = m_nextAgentId++;
     applyDisplaySettings(doc->model);
     doc->view = new SignalView(doc->model, m_stack);
     doc->view->setLayoutMode(m_layout);
