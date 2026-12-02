@@ -521,6 +521,27 @@ private:
                 p.drawPolygon(QPolygonF({{20, 6}, {13, 12}, {20, 18}}));
                 p.drawPolygon(QPolygonF({{12, 6}, {5, 12}, {12, 18}}));
             }
+        } else if (n == "hand") {
+            QPainterPath h;
+            h.moveTo(8, 20);
+            h.lineTo(5, 13);
+            h.quadTo(5.5, 11.5, 7.5, 12.5);
+            h.lineTo(8.5, 14);
+            h.lineTo(8.5, 5.5);
+            h.quadTo(10, 4, 11.5, 5.5);
+            h.lineTo(11.5, 11);
+            h.lineTo(11.5, 4.5);
+            h.quadTo(13, 3, 14.5, 4.5);
+            h.lineTo(14.5, 11);
+            h.lineTo(14.5, 5.5);
+            h.quadTo(16, 4, 17.5, 5.5);
+            h.lineTo(17.5, 11.5);
+            h.lineTo(17.5, 8);
+            h.quadTo(19, 6.8, 20, 8);
+            h.lineTo(20, 15);
+            h.quadTo(19.5, 19, 17, 20);
+            h.closeSubpath();
+            p.drawPath(h);
         } else if (n == "chat") {
             p.drawRoundedRect(QRectF(4, 5, 16, 11), 3, 3);
             p.drawPolyline(QPolygonF({{8, 16}, {7, 20}, {12, 16}}));

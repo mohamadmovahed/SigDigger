@@ -190,14 +190,18 @@ int MainWindow::addDocument(std::unique_ptr<Document> doc) {
     doc->view->setLayoutMode(m_layout);
     doc->view->setSpectrumVisible(m_showSpectrum);
     doc->view->setTimeVisible(m_showTime);
-    doc->view->spectrum()->setShowMaxHold(m_act["maxHold"]->isChecked());
+    doc->view->spectrum()->setSettings(m_spectrumSettings);
+    doc->model->setHandTool(m_handTool);
+    connect(doc->view->spectrum(), &SpectrumView::settingsChanged, this, &MainWindow::setSpectrumSettings);
     connect(doc->view, &SignalView::contextMenuRequested, this, &MainWindow::showContextMenu);
     connect(doc->view, &SignalView::hoverText, m_statusHover, &QLabel::setText);
     connect(doc->model, &SignalModel::displayChanged, this, [this, model = doc->model] {
         if (model == currentModel()) syncToolbar();
     });
     connect(doc->model, &SignalModel::viewChanged, this, [this, model = doc->model] {
-        if (model == currentModel()) syncPlaybackBar();
+        if (model != currentModel()) return;
+        syncPlaybackBar();
+        updateViewSpan();
     });
     connect(doc->model, &SignalModel::selectionChanged, this, [this, model = doc->model] {
         // Keep the period-cursor rate available to tools.
@@ -376,6 +380,7 @@ void MainWindow::updateTitle() {
 }
 
 void MainWindow::updateStatus() {
+    updateViewSpan();
     const Document* d = current();
     if (!d) {
         m_statusSignal->clear();

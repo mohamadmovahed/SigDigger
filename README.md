@@ -34,8 +34,12 @@ tools that made a tab can be saved as a **recipe** (a flow) and replayed on othe
 ### Views
 All views of a tab share one time range, frequency range, selection and cursor:
 
-- **Spectrum**: Welch average and max hold of the selection (or of the visible range), peak marker, frequency
-  axis in RF when the center frequency is known.
+- **Spectrum**: average, max hold and min hold of the selection (or of the visible range), each on or off, peak
+  marker, frequency axis in RF when the center frequency is known. The **⚙** button in its corner (or View >
+  Spectrum) sets the traces, an **averaging ratio** (exponential averaging between updates while the window moves:
+  0 = off, 0.9 = strong smoothing), **Keep max / min while playing** (held extremes until *Reset Hold*) and the
+  **vertical axis**: automatic, or top and bottom in dB. Dragging or wheeling over the dB axis sets it by hand too;
+  double click the axis to go back to automatic. These settings apply to every tab and are remembered.
 - **Spectrogram** (time to the right) or **waterfall** (time downwards, `Ctrl+1` / `Ctrl+2`): rendered in the
   background for the visible part only, so a 100 GB recording scrolls and zooms like a small one. FFT size
   64-65536, seven windows, six color maps, automatic or manual color scale.
@@ -48,6 +52,10 @@ All views of a tab share one time range, frequency range, selection and cursor:
   cursors**: the selection is divided into N parts; stretch it until the lines fall on symbol boundaries and read
   the symbol rate.
 - **Annotations**: from SigMF, from burst detection or added by hand; shown as boxes in the spectrogram.
+- **Overview bar** (under the views): the whole signal's power over time, with the part the views show
+  highlighted, plus the selection and annotations. Drag the highlighted part to move through the signal, click
+  elsewhere to jump there, wheel to step half a window, double click to show everything. The status bar shows the
+  time span on screen ("Showing 1.2 s .. 1.25 s (50 ms)").
 
 **Playback** (Play menu and the second toolbar): the views show a time window of a chosen length (`Window`,
 e.g. `100m` for 100 ms) and **Play** (`Space`) moves it through the recording at a chosen speed, given as a
@@ -59,6 +67,9 @@ step one window back / forward, `Home` goes to the start. While playing, the spe
 next step ahead (only the columns that scroll in, the spectrogram on all cores) and the window moves when that
 picture is ready, so the views never show undrawn parts. When a recording is too fast to draw in real time (e.g.
 hundreds of MS/s), playback runs as fast as the views can draw and the toolbar shows the speed reached. Tools can run on the visible window only (*Visible window* in every tool dialog).
+
+**Hand tool** (`H`, the hand on the toolbar or View > Hand Tool): dragging in the views moves through the signal
+(time, and frequency in the spectrum and spectrogram) instead of selecting; press `H` again to select.
 
 Mouse: drag = select a time range; **Shift+drag** = select time and frequency (box); **Ctrl+drag**, or drag in the
 spectrum = select a frequency band; wheel = zoom time; Ctrl+wheel = zoom frequency; Shift+wheel = scroll;

@@ -5,6 +5,7 @@
 #include "core/Job.h"
 #include "core/SignalFile.h"
 #include "gui/SignalView.h"
+#include "gui/SpectrumView.h"
 #include "plugin_api/SigDiggerPlugin.h"
 
 #include <QJsonArray>
@@ -89,6 +90,14 @@ public:
     Dvbs2Panel* dvbs2Panel() const { return m_dvbs2Panel; }
     /// Sets the current tab's sample rate and center frequency (as the Signal panel does).
     void setCurrentSignalInfo(const SignalInfo& info);
+    /// Spectrum traces, averaging and vertical axis, for every tab (saved).
+    void setSpectrumSettings(const SpectrumSettings& s);
+    const SpectrumSettings& spectrumSettings() const { return m_spectrumSettings; }
+    /// The hand tool: left drag in the views moves through the signal instead of selecting.
+    void setHandTool(bool on);
+    bool handTool() const { return m_handTool; }
+    /// "Showing 1.2 s .. 1.25 s (50 ms)" in the status bar.
+    QString viewSpanText() const;
     /// Runs a recipe on the current tab in the background.
     bool runRecipeSteps(const QJsonArray& steps, const QString& name);
     bool jobRunning() const;
@@ -308,6 +317,10 @@ private:
 
     QLabel* m_statusHover = nullptr;
     QLabel* m_statusSignal = nullptr;
+    QLabel* m_statusView = nullptr;
+    void updateViewSpan();
+    SpectrumSettings m_spectrumSettings;
+    bool m_handTool = false;
     QProgressBar* m_jobProgress = nullptr;
     QToolButton* m_jobCancel = nullptr;
     QTimer* m_jobTimer = nullptr;

@@ -32,6 +32,7 @@
 #include "gui/AgentPanel.h"
 #include "gui/ChatPanel.h"
 #include "gui/LivePanel.h"
+#include "gui/OverviewBar.h"
 #include "sdr/LiveCapture.h"
 
 #include "core/SignalFile.h"
@@ -48,6 +49,9 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QWheelEvent>
+#include <QLabel>
+#include <QToolButton>
 
 #include <optional>
 #include <QTimer>
@@ -615,6 +619,136 @@ TEST_CASE("Max speed plays as fast as the views draw, skipping nothing; the cons
     CHECK(constellationMoved);
     CHECK(c->pointCount() > 0);
     p->setBestEffort(false);
+}
+
+TEST_CASE("hand tool, overview bar, visible span and spectrum settings") {
+    QTemporaryDir dir;
+    const QString path = writeTestSignal(dir.path());
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    REQUIRE(w.openFile(path, false));
+    REQUIRE(w.openFile(path, false)); // a second tab: settings apply to every tab
+    REQUIRE(w.documentCount() == 2);
+    SignalModel* m = w.currentModel();
+    SignalView* v = w.currentView();
+    m->setView(100000, 20000);
+    REQUIRE(waitIdle(w));
+
+    // Status bar: the visible time span.
+    CHECK(w.viewSpanText() == "Showing 100 ms .. 120 ms (20 ms)");
+    CHECK(w.findChild<QLabel*>("statusView")->text() == w.viewSpanText());
+
+    SECTION("hand tool: dragging moves through time instead of selecting") {
+        w.setHandTool(true);
+        CHECK(m->handTool());
+        TimeView* t = v->timeView();
+        const QRect r = t->plotRect();
+        const QPoint a(r.center().x(), r.center().y()), b(a.x() - r.width() / 2, a.y());
+        QTest::mousePress(t, Qt::LeftButton, {}, a);
+        QTest::mouseMove(t, b);
+        QTest::mouseRelease(t, Qt::LeftButton, {}, b);
+        CHECK_FALSE(m->hasSelection());
+        CHECK(m->viewStart() == Approx(110000).margin(200)); // half a window later
+        CHECK(m->viewLength() == Approx(20000));
+        // The same in the spectrogram (time) and the spectrum (frequency).
+        SpectrogramView* sg = v->spectrogram();
+        const QRect sr = sg->plotRect();
+        QTest::mousePress(sg, Qt::LeftButton, {}, sr.center());
+        QTest::mouseMove(sg, sr.center() + QPoint(sr.width() / 4, 0));
+        QTest::mouseRelease(sg, Qt::LeftButton, {}, sr.center() + QPoint(sr.width() / 4, 0));
+        CHECK(m->viewStart() == Approx(105000).margin(300));
+        CHECK_FALSE(m->hasSelection());
+        // Every tab, and off again.
+        w.setCurrentDocument(1);
+        CHECK(w.currentModel()->handTool());
+        w.setHandTool(false);
+        CHECK_FALSE(w.currentModel()->handTool());
+        w.setCurrentDocument(0);
+        QTest::mousePress(t, Qt::LeftButton, {}, a);
+        QTest::mouseMove(t, b);
+        QTest::mouseRelease(t, Qt::LeftButton, {}, b);
+        CHECK(m->hasSelection()); // dragging selects again
+    }
+    SECTION("overview bar: shows and moves the visible part") {
+        OverviewBar* o = v->overview();
+        QElapsedTimer t;
+        t.start();
+        while (o->envelopeColumns() == 0 && t.elapsed() < 10000) QTest::qWait(20);
+        CHECK(o->envelopeColumns() == 1024);
+        const QRectF wr = o->windowRect();
+        CHECK(wr.width() > 2);
+        // Click elsewhere: the window jumps there (centered).
+        const QPoint far(static_cast<int>(wr.right()) + 200, o->height() / 3);
+        QTest::mouseClick(o, Qt::LeftButton, {}, far);
+        CHECK(m->viewStart() > 120000);
+        CHECK(m->viewLength() == Approx(20000));
+        // Drag the window back to the start.
+        const double before = m->viewStart();
+        const QPoint grab = o->windowRect().center().toPoint();
+        QTest::mousePress(o, Qt::LeftButton, {}, grab);
+        QTest::mouseMove(o, QPoint(0, grab.y()));
+        QTest::mouseRelease(o, Qt::LeftButton, {}, QPoint(0, grab.y()));
+        CHECK(m->viewStart() < before);
+        CHECK(m->viewStart() == Approx(0));
+        // Double click: everything.
+        QTest::mouseDClick(o, Qt::LeftButton, {}, grab);
+        CHECK(m->viewLength() == Approx(320000));
+    }
+    SECTION("spectrum: traces, averaging, hold and vertical axis") {
+        SpectrumView* sp = v->spectrum();
+        REQUIRE(sp->psd());
+        REQUIRE(sp->averageTrace().size() == sp->psd()->size());
+        for (std::size_t i = 0; i < sp->averageTrace().size(); i += 97) {
+            CHECK(sp->minTrace()[i] <= sp->averageTrace()[i] + 0.01f);
+            CHECK(sp->averageTrace()[i] <= sp->maxTrace()[i] + 0.01f);
+        }
+        // Persistent max hold keeps the extremes while the window moves.
+        SpectrumSettings st = w.spectrumSettings();
+        st.minHold = true;
+        st.persistentHold = true;
+        w.setSpectrumSettings(st);
+        const std::vector<float> max1 = sp->maxTrace();
+        m->setView(200000, 20000);
+        REQUIRE(waitIdle(w));
+        const std::vector<float> max2 = sp->maxTrace();
+        REQUIRE(max2.size() == max1.size());
+        for (std::size_t i = 0; i < max1.size(); i += 53) CHECK(max2[i] >= max1[i] - 0.01f);
+        // Averaging: the new average lies between the old and the current one.
+        st.persistentHold = false;
+        st.averaging = 0.5;
+        w.setSpectrumSettings(st);
+        CHECK(w.currentView()->spectrum()->settings().averaging == 0.5);
+        w.setCurrentDocument(1);
+        CHECK(w.currentView()->spectrum()->settings().averaging == 0.5); // every tab
+        w.setCurrentDocument(0);
+        // Manual vertical axis, from settings ...
+        st.autoRange = false;
+        st.rangeLow = -90;
+        st.rangeHigh = -10;
+        w.setSpectrumSettings(st);
+        CHECK(sp->rangeLow() == -90.0f);
+        CHECK(sp->rangeHigh() == -10.0f);
+        // ... or the wheel over the dB axis (zooms around the pointer), and a double click back to automatic.
+        const QRect r = sp->plotRect();
+        const QPoint axis(r.left() / 2, r.center().y());
+        QWheelEvent wheel(axis, sp->mapToGlobal(axis), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(sp, &wheel);
+        CHECK(sp->rangeHigh() - sp->rangeLow() < 80.0f);
+        CHECK_FALSE(w.spectrumSettings().autoRange);
+        QTest::mouseDClick(sp, Qt::LeftButton, {}, axis);
+        CHECK(w.spectrumSettings().autoRange);
+        // Traces off.
+        st = w.spectrumSettings();
+        st.maxHold = false;
+        w.setSpectrumSettings(st);
+        CHECK_FALSE(sp->settings().maxHold);
+        CHECK(w.findChild<QAction*>() != nullptr);
+        // The settings popup opens from the corner button.
+        sp->settingsButton()->click();
+        QTest::qWait(50);
+        CHECK(w.findChild<QWidget*>("spectrumSettingsPanel") != nullptr);
+    }
 }
 
 TEST_CASE("AI agents work on the window's tabs with the user's permission") {

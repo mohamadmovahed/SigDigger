@@ -139,8 +139,48 @@ void MainWindow::createActions() {
     maxHold->setCheckable(true);
     maxHold->setChecked(true);
     connect(maxHold, &QAction::toggled, this, [this](bool on) {
-        for (auto& d : m_docs) d->view->spectrum()->setShowMaxHold(on);
+        SpectrumSettings st = m_spectrumSettings;
+        st.maxHold = on;
+        setSpectrumSettings(st);
     });
+    auto* minHold = add("minHold", tr("Spectrum Mi&n Hold"));
+    minHold->setCheckable(true);
+    connect(minHold, &QAction::toggled, this, [this](bool on) {
+        SpectrumSettings st = m_spectrumSettings;
+        st.minHold = on;
+        setSpectrumSettings(st);
+    });
+    auto* average = add("average", tr("Spectrum &Average"));
+    average->setCheckable(true);
+    average->setChecked(true);
+    connect(average, &QAction::toggled, this, [this](bool on) {
+        SpectrumSettings st = m_spectrumSettings;
+        st.average = on;
+        setSpectrumSettings(st);
+    });
+    auto* autoScale = add("spectrumAuto", tr("Spectrum Automatic &Scale"));
+    autoScale->setCheckable(true);
+    autoScale->setChecked(true);
+    autoScale->setToolTip(tr("Vertical axis of the spectrum from the data (off: drag / wheel over its dB axis, or set it "
+                             "in the spectrum's settings button)"));
+    connect(autoScale, &QAction::toggled, this, [this](bool on) {
+        SpectrumSettings st = m_spectrumSettings;
+        st.autoRange = on;
+        if (!on) {
+            if (SignalView* v = currentView()) {
+                st.rangeLow = v->spectrum()->rangeLow();
+                st.rangeHigh = v->spectrum()->rangeHigh();
+            }
+        }
+        setSpectrumSettings(st);
+    });
+    connect(add("spectrumSettings", tr("Spectrum Se&ttings...")), &QAction::triggered, this, [this] {
+        if (SignalView* v = currentView(); v && v->spectrum()->isVisible()) v->spectrum()->settingsButton()->click();
+    });
+    auto* hand = add("hand", tr("&Hand Tool"), QKeySequence(Qt::Key_H), "hand");
+    hand->setCheckable(true);
+    hand->setToolTip(tr("Hand tool (H): drag in the views to move through the signal, instead of selecting"));
+    connect(hand, &QAction::toggled, this, &MainWindow::setHandTool);
 
     auto* play = add("play", tr("&Play / Pause"), QKeySequence(Qt::Key_Space), "play");
     play->setCheckable(true);
@@ -195,7 +235,11 @@ void MainWindow::createMenus() {
     view->addAction(m_act["layoutWaterfall"]);
     view->addAction(m_act["showSpectrum"]);
     view->addAction(m_act["showTime"]);
-    view->addAction(m_act["maxHold"]);
+    QMenu* spec = view->addMenu(tr("S&pectrum"));
+    for (const char* k : {"average", "maxHold", "minHold", "spectrumAuto"}) spec->addAction(m_act[k]);
+    spec->addSeparator();
+    spec->addAction(m_act["spectrumSettings"]);
+    view->addAction(m_act["hand"]);
     view->addSeparator();
     view->addAction(m_act["zoomIn"]);
     view->addAction(m_act["zoomOut"]);
@@ -317,6 +361,7 @@ void MainWindow::createToolBar() {
     tb->addAction(m_act["zoomIn"]);
     tb->addAction(m_act["zoomOut"]);
     tb->addAction(m_act["zoomFit"]);
+    tb->addAction(m_act["hand"]);
     tb->addSeparator();
     tb->addAction(m_act["layoutSpectrogram"]);
     tb->addAction(m_act["layoutWaterfall"]);
@@ -579,6 +624,9 @@ void MainWindow::createDocks() {
 void MainWindow::createStatusBar() {
     m_statusHover = new QLabel(this);
     m_statusSignal = new QLabel(this);
+    m_statusView = new QLabel(this);
+    m_statusView->setObjectName("statusView");
+    m_statusView->setToolTip(tr("The time span shown in the views"));
     m_jobProgress = new QProgressBar(this);
     m_jobProgress->setMaximumWidth(220);
     m_jobProgress->setRange(0, 1000);
@@ -591,6 +639,7 @@ void MainWindow::createStatusBar() {
     statusBar()->addWidget(m_statusHover, 1);
     statusBar()->addPermanentWidget(m_jobProgress);
     statusBar()->addPermanentWidget(m_jobCancel);
+    statusBar()->addPermanentWidget(m_statusView);
     statusBar()->addPermanentWidget(m_statusSignal);
     m_jobTimer = new QTimer(this);
     m_jobTimer->setInterval(100);
@@ -615,6 +664,16 @@ void MainWindow::loadSettings() {
     (m_layout == SignalView::Layout::Waterfall ? m_act["layoutWaterfall"] : m_act["layoutSpectrogram"])->setChecked(true);
     m_act["showSpectrum"]->setChecked(s.value("view/showSpectrum", true).toBool());
     m_act["showTime"]->setChecked(s.value("view/showTime", true).toBool());
+    SpectrumSettings st;
+    st.average = s.value("spectrum/average", true).toBool();
+    st.maxHold = s.value("spectrum/maxHold", true).toBool();
+    st.minHold = s.value("spectrum/minHold", false).toBool();
+    st.persistentHold = s.value("spectrum/persistentHold", false).toBool();
+    st.averaging = std::clamp(s.value("spectrum/averaging", 0.0).toDouble(), 0.0, 0.99);
+    st.autoRange = s.value("spectrum/autoRange", true).toBool();
+    st.rangeLow = s.value("spectrum/rangeLow", -120.0).toDouble();
+    st.rangeHigh = s.value("spectrum/rangeHigh", 0.0).toDouble();
+    setSpectrumSettings(st);
     m_restoring = false;
     updateRecentMenu();
 }
@@ -630,6 +689,47 @@ void MainWindow::saveSettings() const {
     s.setValue("view/layout", m_layout == SignalView::Layout::Waterfall ? 1 : 0);
     s.setValue("view/showSpectrum", m_showSpectrum);
     s.setValue("view/showTime", m_showTime);
+    const SpectrumSettings& st = m_spectrumSettings;
+    s.setValue("spectrum/average", st.average);
+    s.setValue("spectrum/maxHold", st.maxHold);
+    s.setValue("spectrum/minHold", st.minHold);
+    s.setValue("spectrum/persistentHold", st.persistentHold);
+    s.setValue("spectrum/averaging", st.averaging);
+    s.setValue("spectrum/autoRange", st.autoRange);
+    s.setValue("spectrum/rangeLow", st.rangeLow);
+    s.setValue("spectrum/rangeHigh", st.rangeHigh);
+}
+
+void MainWindow::setSpectrumSettings(const SpectrumSettings& st) {
+    m_spectrumSettings = st;
+    for (auto& d : m_docs) d->view->spectrum()->setSettings(st);
+    const std::pair<const char*, bool> checks[] = {
+        {"average", st.average}, {"maxHold", st.maxHold}, {"minHold", st.minHold}, {"spectrumAuto", st.autoRange}};
+    for (const auto& [k, on] : checks) {
+        const QSignalBlocker b(m_act[k]);
+        m_act[k]->setChecked(on);
+    }
+}
+
+void MainWindow::setHandTool(bool on) {
+    m_handTool = on;
+    for (auto& d : m_docs) d->model->setHandTool(on);
+    const QSignalBlocker b(m_act["hand"]);
+    m_act["hand"]->setChecked(on);
+    statusBar()->showMessage(on ? tr("Hand tool: drag in the views to move through the signal (H to switch off)") : QString(), 4000);
+}
+
+QString MainWindow::viewSpanText() const {
+    const SignalModel* m = currentModel();
+    if (!m) return {};
+    const double fs = m->sampleRate();
+    const double a = std::max(0.0, m->viewStart()), b = std::min(m->viewEnd(), static_cast<double>(m->sampleCount()));
+    return tr("Showing %1 .. %2 (%3)")
+        .arg(qs(formatTime(a / fs, 4)), qs(formatTime(b / fs, 4)), qs(formatTime(std::max(0.0, b - a) / fs, 4)));
+}
+
+void MainWindow::updateViewSpan() {
+    if (m_statusView) m_statusView->setText(viewSpanText());
 }
 
 void MainWindow::showContextMenu(const QPoint& globalPos) {

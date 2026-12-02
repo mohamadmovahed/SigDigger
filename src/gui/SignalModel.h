@@ -91,6 +91,10 @@ public:
     void setColorMap(ColorMapType t);
     TimeMode timeMode() const { return m_timeMode; }
     void setTimeMode(TimeMode m);
+    /// Hand tool: left drag in the views moves through the signal (time, and frequency in the spectrum and
+    /// spectrogram) instead of selecting.
+    bool handTool() const { return m_handTool; }
+    void setHandTool(bool on);
 
     // ---- annotations ----
     const std::vector<Annotation>& annotations() const { return m_annotations; }
@@ -114,6 +118,7 @@ signals:
     void annotationsChanged();
     void infoChanged();
     void constellationChanged();
+    void handToolChanged(bool on);
 
 private:
     std::shared_ptr<const SignalSource> m_source;
@@ -138,6 +143,7 @@ private:
     bool m_autoLevels = true;
     ColorMap m_colorMap;
     TimeMode m_timeMode = TimeMode::IQ;
+    bool m_handTool = false;
     std::vector<Annotation> m_annotations;
     int m_highlight = -1;
     std::vector<cf> m_constellation;

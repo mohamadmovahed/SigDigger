@@ -215,4 +215,10 @@ void SignalModel::setConstellation(std::vector<cf> points) {
     emit constellationChanged();
 }
 
+void SignalModel::setHandTool(bool on) {
+    if (on == m_handTool) return;
+    m_handTool = on;
+    emit handToolChanged(on);
+}
+
 } // namespace sd

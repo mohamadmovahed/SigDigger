@@ -5,18 +5,18 @@
 
 #include <QWidget>
 
-class QScrollBar;
 class QSplitter;
 
 namespace sd {
 
+class OverviewBar;
 class SpectrogramView;
 class SpectrumView;
 class TimeView;
 
 /// The views of one signal tab, stacked and synchronized through one SignalModel: spectrum on top, then the
-/// spectrogram (time to the right) or waterfall (time downwards), then the time-domain plot, and a scroll bar
-/// for time.
+/// spectrogram (time to the right) or waterfall (time downwards), then the time-domain plot, and the overview
+/// bar showing (and moving) the visible part of the whole signal.
 class SignalView : public QWidget {
     Q_OBJECT
 public:
@@ -28,6 +28,7 @@ public:
     SpectrogramView* spectrogram() const { return m_spectrogram; }
     SpectrumView* spectrum() const { return m_spectrum; }
     TimeView* timeView() const { return m_time; }
+    OverviewBar* overview() const { return m_overview; }
 
     void setLayoutMode(Layout l);
     Layout layoutMode() const { return m_layout; }
@@ -41,18 +42,13 @@ signals:
     void hoverText(const QString& text);
 
 private:
-    void syncScrollBars();
-    void onScroll(int value);
-
     SignalModel* m_model;
     QSplitter* m_splitter;
     SpectrumView* m_spectrum;
     SpectrogramView* m_spectrogram;
     TimeView* m_time;
-    QScrollBar* m_hScroll;
-    QScrollBar* m_vScroll;
+    OverviewBar* m_overview;
     Layout m_layout = Layout::Spectrogram;
-    bool m_syncing = false;
 };
 
 } // namespace sd

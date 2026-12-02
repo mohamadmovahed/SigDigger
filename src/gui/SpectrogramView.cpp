@@ -39,6 +39,10 @@ SpectrogramView::SpectrogramView(SignalModel* model, QWidget* parent)
     });
     connect(model, &SignalModel::selectionChanged, this, qOverload<>(&QWidget::update));
     connect(model, &SignalModel::cursorChanged, this, qOverload<>(&QWidget::update));
+    connect(model, &SignalModel::handToolChanged, this, [this](bool on) {
+        if (on) setCursor(Qt::OpenHandCursor);
+        else unsetCursor();
+    });
     connect(model, &SignalModel::annotationsChanged, this, qOverload<>(&QWidget::update));
 }
 
@@ -484,6 +488,9 @@ void SpectrogramView::mousePressEvent(QMouseEvent* e) {
     if (e->button() == Qt::MiddleButton) {
         m_drag = Drag::Pan;
         setCursor(Qt::ClosedHandCursor);
+    } else if (e->button() == Qt::LeftButton && m_model->handTool()) {
+        m_drag = Drag::Pan;
+        setCursor(Qt::ClosedHandCursor);
     } else if (e->button() == Qt::LeftButton) {
         if (e->modifiers() & Qt::ShiftModifier) m_drag = Drag::Box;
         else if ((e->modifiers() & Qt::ControlModifier) || inFreqAxis(e->position())) m_drag = Drag::Band;
@@ -561,7 +568,8 @@ void SpectrogramView::mouseReleaseEvent(QMouseEvent* e) {
         m_model->setHighlightedAnnotation(hit);
     }
     m_drag = Drag::None;
-    unsetCursor();
+    if (m_model->handTool()) setCursor(Qt::OpenHandCursor);
+    else unsetCursor();
 }
 
 void SpectrogramView::mouseDoubleClickEvent(QMouseEvent* e) {

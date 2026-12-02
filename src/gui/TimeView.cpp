@@ -35,6 +35,10 @@ TimeView::TimeView(SignalModel* model, QWidget* parent)
     connect(model, &SignalModel::infoChanged, this, &TimeView::scheduleRender);
     connect(model, &SignalModel::selectionChanged, this, qOverload<>(&QWidget::update));
     connect(model, &SignalModel::cursorChanged, this, qOverload<>(&QWidget::update));
+    connect(model, &SignalModel::handToolChanged, this, [this](bool on) {
+        if (on) setCursor(Qt::OpenHandCursor);
+        else unsetCursor();
+    });
     connect(model, &SignalModel::annotationsChanged, this, qOverload<>(&QWidget::update));
 }
 
@@ -402,8 +406,9 @@ void TimeView::mousePressEvent(QMouseEvent* e) {
     m_pressSample = std::clamp(xToSample(e->position().x()), 0.0, static_cast<double>(m_model->sampleCount()));
     m_pressViewStart = m_model->viewStart();
     m_moved = false;
-    if (e->button() == Qt::LeftButton) m_drag = Drag::Time;
+    if (e->button() == Qt::LeftButton) m_drag = m_model->handTool() ? Drag::Pan : Drag::Time;
     else if (e->button() == Qt::MiddleButton) m_drag = Drag::Pan;
+    if (m_drag == Drag::Pan) setCursor(Qt::ClosedHandCursor);
     else if (e->button() == Qt::RightButton) emit contextMenuRequested(e->globalPosition().toPoint());
 }
 
@@ -432,9 +437,12 @@ void TimeView::mouseMoveEvent(QMouseEvent* e) {
 
 void TimeView::mouseReleaseEvent(QMouseEvent*) {
     m_drag = Drag::None;
+    if (m_model->handTool()) setCursor(Qt::OpenHandCursor);
+    else unsetCursor();
 }
 
 void TimeView::mouseDoubleClickEvent(QMouseEvent*) {
+    if (m_model->handTool()) return;
     m_model->clearSelection();
 }
 
